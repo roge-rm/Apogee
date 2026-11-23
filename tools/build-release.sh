@@ -10,23 +10,29 @@ cd "$REPO"
 grep -q "versionName = \"$V\"" app/build.gradle.kts || { echo "version is not $V"; exit 1; }
 mkdir -p "$OUT"
 
+# Where Gradle puts each module's build folder (apogee.buildRoot, or the usual place).
+BUILD_ROOT=$(sed -n 's/^apogee\.buildRoot=//p' "$HOME/.gradle/gradle.properties" 2>/dev/null || true)
+if [ -n "$BUILD_ROOT" ]; then BASE=$BUILD_ROOT/$(basename "$REPO"); else BASE=; fi
+out() { if [ -n "$BASE" ]; then echo "$BASE/$1"; else echo "$REPO/$1/build"; fi; }
+APP=$(out app); SHARED=$(out shared); DESKTOP=$(out desktop)
+
 # Both APKs, from clean, signed with the release key.
 heavy build ./gradlew clean :app:assembleRelease
-cp app/build/outputs/apk/release/app-release.apk "$OUT/apogee-$V.apk"
+cp $APP/outputs/apk/release/app-release.apk "$OUT/apogee-$V.apk"
 heavy build ./gradlew :app:assembleRelease -Parm32
-cp app/build/outputs/apk/release/app-release.apk "$OUT/apogee-$V-32bit.apk"
+cp $APP/outputs/apk/release/app-release.apk "$OUT/apogee-$V-32bit.apk"
 
 # The browser version. The F-Droid publisher builds its own from the tag; this is to see it builds.
 heavy build ./gradlew :shared:wasmJsBrowserDistribution
 rm -rf "${OUT:?}/web"
-cp -r shared/build/dist/wasmJs/productionExecutable "$OUT/web"
+cp -r $SHARED/dist/wasmJs/productionExecutable "$OUT/web"
 
 # The desktop builds: Debian packages and AppImages for x86-64 and arm64, and Windows' installer
 # and portable zip. Docker does the cross builds.
 heavy build ./gradlew :desktop:debAmd64 :desktop:debArm64 :desktop:appImageAmd64 :desktop:appImageArm64 :desktop:windowsX64
-cp desktop/build/deb/apogee_${V}_amd64.deb desktop/build/deb/apogee_${V}_arm64.deb "$OUT/"
-cp desktop/build/appimage/apogee-$V-x86_64.AppImage desktop/build/appimage/apogee-$V-aarch64.AppImage "$OUT/"
-cp desktop/build/windows/apogee-$V-setup.exe desktop/build/windows/apogee-$V-windows-x64.zip "$OUT/"
+cp $DESKTOP/deb/apogee_${V}_amd64.deb $DESKTOP/deb/apogee_${V}_arm64.deb "$OUT/"
+cp $DESKTOP/appimage/apogee-$V-x86_64.AppImage $DESKTOP/appimage/apogee-$V-aarch64.AppImage "$OUT/"
+cp $DESKTOP/windows/apogee-$V-setup.exe $DESKTOP/windows/apogee-$V-windows-x64.zip "$OUT/"
 
 # Each APK's version, code and key, against what the release should be.
 TOOLS=$(ls -d "$HOME"/Android/Sdk/build-tools/*/ | sort -V | tail -1)

@@ -9,6 +9,16 @@ plugins {
     alias(libs.plugins.kotlin.serialization) apply false
 }
 
+// apogee.buildRoot in ~/.gradle/gradle.properties moves every module's build
+// folder there, one folder per checkout. Without it (and in the Docker builds,
+// which have no such file) everything builds in the usual place.
+providers.gradleProperty("apogee.buildRoot").orNull?.let { root ->
+    val base = File(root, rootDir.name)
+    allprojects {
+        layout.buildDirectory.set(File(base, if (this == rootProject) "root" else path.removePrefix(":").replace(':', '/')))
+    }
+}
+
 // This build refuses repositories added by plugins, so Node.js and Yarn for the browser build come
 // from the ones in settings.gradle.kts. Binaryen's is set per project in core/build.gradle.kts.
 plugins.withType<org.jetbrains.kotlin.gradle.targets.wasm.nodejs.WasmNodeJsPlugin> {
