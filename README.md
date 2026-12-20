@@ -4,10 +4,7 @@ Apogee is a physics sim for Android 8.1 or newer, Linux, Windows and browsers. B
 
 Free play gives you the parts and stock craft from the start. In career mode you earn new parts through feats as you explore. You can build bases on land, at sea or in the air, and host a world to explore with friends. The browser version is solo only.
 
-It's ready to play and test. Build things, break things and let me know how it goes in #apogee [on my discord](https://discord.gg/9Wun47jGC6), or open an issue here.
-
-Enjoy!
-Dan
+Build things, break things and let me know how it goes in #apogee [on my discord](https://discord.gg/9Wun47jGC6), or open an issue here.
 
 <img src="docs/screenshots/0.11.0/builder.png" alt="The Sounder in Vehicle Assembly, with its stage list and craft stats" width="400" /> <img src="docs/screenshots/0.11.0/terra-orbit.png" alt="The Prospector in a 250 km orbit above blue and green Terra" width="400" />
 
