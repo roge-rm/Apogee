@@ -87,6 +87,24 @@ class ApogeeApp(private val host: AppHost) {
      */
     private var soloWorld: World? = null
 
+    /**
+     * Why [soloWorld] can't be played, or null if it can. Set for a universe from a newer version
+     * or one that can't be opened: the world is an empty stand-in, and is never saved.
+     */
+    private var soloRefusal: UniverseNotice? = null
+
+    /** Something to tell the player about a universe as it opened. */
+    private data class UniverseNotice(val title: String, val text: String)
+    private var universeNotice by mutableStateOf<UniverseNotice?>(null)
+
+    /** A universe as read, and why it can't be played if it can't. */
+    private class OpenedUniverse(val world: World, val refusal: UniverseNotice?)
+
+    private fun setSoloWorld(opened: OpenedUniverse?) {
+        soloWorld = opened?.world
+        soloRefusal = opened?.refusal
+    }
+
     private var renderer: GlRenderer? = null
     var session: GameSession? = null
         private set
@@ -168,6 +186,9 @@ class ApogeeApp(private val host: AppHost) {
     /** The tutorial being flown, or null. */
     private var tutorialRun: com.rm.apogee.game.tutorial.TutorialRun? = null
 
+    /** The tutorial last started, to start over. Kept after it's finished and flown on from. */
+    private var flownTutorial: com.rm.apogee.game.tutorial.Tutorial? = null
+
     /** Whether the flight is in a tutorial's world, which is never saved. */
     private var tutorialFlight = false
 
@@ -225,10 +246,12 @@ class ApogeeApp(private val host: AppHost) {
 
     /**
      * Where the controller goes: the craft, the Vehicle Assembly's camera, or the menus. A panel
-     * open over the flight counts as menus, so the D-pad and A work it.
+     * open over the flight, or the crash card, counts as menus, so the D-pad and A work it.
      */
     fun padMode(): com.rm.apogee.input.PadMode = when {
-        appScreen == AppScreen.FLIGHT && !flightSettingsOpen && session != null && !hudState.panelOpen && hudState.surfaceReady ->
+        appScreen == AppScreen.FLIGHT && !flightSettingsOpen && session != null && !hudState.panelOpen && hudState.surfaceReady &&
+            // A craft that's gone leaves only the crash card to work.
+            hudState.telemetry.destroyed == null ->
             com.rm.apogee.input.PadMode.FLIGHT
         appScreen == AppScreen.BUILDER && builderSession != null -> com.rm.apogee.input.PadMode.BUILDER
         else -> com.rm.apogee.input.PadMode.MENU
@@ -587,6 +610,7 @@ class ApogeeApp(private val host: AppHost) {
                             onSavePoint = ::takeSavePoint,
                             onLoadSavePoint = ::loadSavePoint,
                             onRevert = ::revertToLaunch,
+                            onRestart = { flownTutorial?.let(::startTutorial) },
                         ),
                         onWarp = { rate -> session?.let { s -> scope.launch { s.setWarp(rate) } } },
                         me = settings.clientId,
@@ -711,6 +735,16 @@ class ApogeeApp(private val host: AppHost) {
                         onBack = ::goBack,
                     )
                 }
+                universeNotice?.let { notice ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { universeNotice = null },
+                        title = { androidx.compose.material3.Text(notice.title) },
+                        text = { androidx.compose.material3.Text(notice.text) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { universeNotice = null }) { androidx.compose.material3.Text("OK") }
+                        },
+                    )
+                }
                 }
               }
             }
@@ -745,6 +779,7 @@ class ApogeeApp(private val host: AppHost) {
             host.toast("Couldn't save assembly. Your edits are still open.")
             return
         }
+        if (refuses(target)) return
         val wasInWorld = appScreen.needsWorldSurface
         val wasBrowsing = appScreen == AppScreen.JOIN_GAME
         if (target !in quickMenus || careerMode) cancelQuickPreparation()
@@ -783,8 +818,31 @@ class ApogeeApp(private val host: AppHost) {
         }
     }
 
-    /** Starts [tutorial] in a world of its own. */
+    /** Whether [target] needs a universe that can't be played. Says why, and drops what was to be flown. */
+    private fun refuses(target: AppScreen): Boolean {
+        when (target) {
+            AppScreen.RESUME_FLIGHT, AppScreen.CREW, AppScreen.PROGRAM -> openSoloWorld()
+            // Straight from a flight the craft is already off the world, so let it in: the launch asks again.
+            AppScreen.BUILDER -> if (tutorialBuild || session != null) return false else openSoloWorld()
+            AppScreen.FLIGHT -> if (pendingMode is SessionMode.Solo || pendingMode is SessionMode.Host) openSoloWorld() else return false
+            // Read off the main thread, and refused when that's done. See refreshQuickLaunch.
+            AppScreen.QUICK_LAUNCH -> Unit
+            else -> return false
+        }
+        val refusal = soloRefusal ?: return false
+        universeNotice = refusal
+        pendingLaunchDesign = null
+        pendingLaunchSite = null
+        pendingFresh = false
+        pendingResume = null
+        pendingShared = null
+        pendingMode = SessionMode.Solo
+        return true
+    }
+
+    /** Starts [tutorial] in a world of its own, or over again from its own flight. */
     private fun startTutorial(tutorial: com.rm.apogee.game.tutorial.Tutorial) {
+        flownTutorial = tutorial
         val catalog = StockParts.catalog
         when (val start = tutorial.start) {
             is com.rm.apogee.game.tutorial.TutorialStart.OnSite -> {
@@ -804,7 +862,12 @@ class ApogeeApp(private val host: AppHost) {
             }
         }
         tutorialRun = com.rm.apogee.game.tutorial.TutorialRun(tutorial)
-        navigateTo(AppScreen.FLIGHT)
+        if (appScreen == AppScreen.FLIGHT) {
+            leaveWorld()
+            enterWorld(AppScreen.FLIGHT)
+        } else {
+            navigateTo(AppScreen.FLIGHT)
+        }
     }
 
     // --- sharing craft ------------------------------------------------------------
@@ -844,7 +907,7 @@ class ApogeeApp(private val host: AppHost) {
         if (session != null) return
         cancelQuickPreparation()
         saveSoloWorld()
-        soloWorld = null
+        setSoloWorld(null)
         if (careerMode) settings.careerWorld = slot.id else settings.sandboxWorld = slot.id
         refreshProgram()
         refreshWorlds()
@@ -853,8 +916,8 @@ class ApogeeApp(private val host: AppHost) {
     private fun deleteWorld(slot: com.rm.apogee.core.world.WorldSlots.Slot) {
         if (session != null) return
         val playing = slot.id == currentSlot.id
-        if (playing) soloWorld = null
-        worldSlots.delete(slot)
+        if (playing) setSoloWorld(null)
+        saver.delete(savePointKey(slot.id)) { saver.delete(slot.id) { worldSlots.delete(slot) } }
         savePoints.remove(slot.id)
         // Gone, so back to the first, which a delete only empties.
         if (playing) playWorld(worldSlots.list().first()) else refreshWorlds()
@@ -879,7 +942,9 @@ class ApogeeApp(private val host: AppHost) {
     private fun importWorld(text: String, fileName: String?) {
         if (session != null) return host.toast("Go back to the menu to open a universe")
         val save = runCatching { com.rm.apogee.core.world.WorldStore.decode(text) }.getOrElse {
-            return host.toast("That isn't a universe Apogee can read")
+            return host.toast(
+                if (it is com.rm.apogee.core.world.NewerSaveException) "That universe is from a newer version" else "That isn't a universe Apogee can read",
+            )
         }
         val career = save.mode == com.rm.apogee.core.world.WorldSave.MODE_CAREER
         if (career != careerMode) switchMode(career)
@@ -938,28 +1003,30 @@ class ApogeeApp(private val host: AppHost) {
         quickEntries = emptyList()
         quickBases = emptyList()
         val store = craftStore
+        val slot = currentSlot
         val worldStore = soloWorldStore
         val career = careerMode
-        val openWorld = soloWorld
+        val openWorld = soloWorld?.let { OpenedUniverse(it, soloRefusal) }
         val thumbnails = partThumbnails
         quickLoad = scope.launch {
             try {
                 val (entries, loadedWorld) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    val world = openWorld ?: readSoloWorld(worldStore, career)
+                    val world = openWorld ?: readSoloWorld(slot, worldStore, career)
                     val entries = com.rm.apogee.game.CraftShelf.read(store.list(), store, StockParts.catalog, thumbnails)
                     entries to world
                 }
                 // Only these menus share a load; entering another screen cancels it.
-                soloWorld = loadedWorld
-                quickBases = loadedWorld.baseSites(settings.clientId)
+                setSoloWorld(loadedWorld)
+                quickBases = loadedWorld.world.baseSites(settings.clientId)
                 quickEntries = entries
                 quickCraft = settings.quickCraft.takeIf { name -> entries.any { it.saved.fileName == name } }
                     ?: entries.firstOrNull { it.saved.name == "Starter I" }?.saved?.fileName
                     ?: entries.firstOrNull()?.saved?.fileName
                 quickPrepared = true
+                if (loadedWorld.refusal != null && appScreen == AppScreen.QUICK_LAUNCH) navigateTo(AppScreen.PLAY)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 Log.w(TAG, "Quick Launch: ${error.message}")
                 if (appScreen == AppScreen.QUICK_LAUNCH) {
                     host.toast("Couldn't prepare Quick Launch: ${error.message}")
@@ -1600,6 +1667,8 @@ class ApogeeApp(private val host: AppHost) {
         } else {
             flyingSolo = pendingMode is SessionMode.Solo
             tutorialFlight = pendingMode is SessionMode.Tutorial
+            // Flown in this device's own world, so it's the one to save.
+            val keepsWorld = flyingSolo || pendingMode is SessionMode.Host
             if (flyingSolo && !rewinding) {
                 // A launch can be reverted, so keep the world as it is now. Nothing's running yet,
                 // so it's safe to take here.
@@ -1686,6 +1755,7 @@ class ApogeeApp(private val host: AppHost) {
             newSession.camera.mode = settings.cameraMode
             hudState.cameraMode = settings.cameraMode
             session = newSession
+            if (keepsWorld) startAutosave(newSession)
         }
 
         // The builder works in pixels, so the gestures need the surface's size from the start.
@@ -1707,21 +1777,53 @@ class ApogeeApp(private val host: AppHost) {
      */
     private fun openSoloWorld(): World {
         soloWorld?.let { return it }
-        return readSoloWorld(soloWorldStore, careerMode).also { soloWorld = it }
+        return readSoloWorld(currentSlot, soloWorldStore, careerMode).also(::setSoloWorld).world
     }
 
     /** Builds a detached world; the caller publishes it on the main thread once it is ready. */
-    private fun readSoloWorld(store: WorldStore, career: Boolean): World {
-        val world = World.default(StockParts.catalog)
-        store.loadWithFallback()?.let { (save, warning) ->
-            val problems = world.restore(save)
-            if (warning != null) Log.w(TAG, "World save: $warning")
-            for (problem in problems) Log.w(TAG, "World save: $problem")
+    private fun readSoloWorld(slot: com.rm.apogee.core.world.WorldSlots.Slot, store: WorldStore, career: Boolean): OpenedUniverse {
+        fun fresh() = World.default(StockParts.catalog)
+        var world = fresh()
+        var refusal: UniverseNotice? = null
+        var notice: UniverseNotice? = null
+        // Not while it's being written, and not by two readers at once, since opening can rename files.
+        when (val opened = saver.read { store.open() }) {
+            WorldStore.Opened.Nothing -> Unit
+            WorldStore.Opened.SetAside ->
+                notice = UniverseNotice("Couldn't open ${slot.name}", "A new one was started. The old files are kept.")
+            is WorldStore.Opened.Newer ->
+                refusal = UniverseNotice("Couldn't open ${slot.name}", "It's from a newer version. Update Apogee to play it.")
+            WorldStore.Opened.Stuck -> refusal = cannotOpen(slot.name)
+            is WorldStore.Opened.Loaded -> try {
+                val problems = world.restore(opened.save)
+                for (problem in problems) Log.w(TAG, "World save: $problem")
+                opened.warning?.let {
+                    Log.w(TAG, "World save: $it")
+                    notice = UniverseNotice("Couldn't open the last save", "${slot.name} is back to the save before it.")
+                }
+                // Craft with parts this version doesn't have are left out, so keep the save that has them.
+                val missing = opened.save.vessels.size - world.vessels.size
+                if (missing > 0) {
+                    if (saver.read { store.keepCopy() }) {
+                        notice = UniverseNotice(
+                            "${if (missing == 1) "1 craft" else "$missing craft"} couldn't be opened",
+                            "A copy of ${slot.name} with ${if (missing == 1) "it" else "them"} is kept.",
+                        )
+                    } else refusal = cannotOpen(slot.name)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "World save: ${e.message}")
+                world = fresh()
+                refusal = cannotOpen(slot.name)
+            }
         }
+        (refusal ?: notice)?.let { told -> host.runOnMain { universeNotice = told } }
         if (career && world.program == null) world.program = com.rm.apogee.core.career.Program()
         world.ensureStructures()
-        return world
+        return OpenedUniverse(world, refusal)
     }
+
+    private fun cannotOpen(name: String) = UniverseNotice("Couldn't open $name", "Nothing in it was changed.")
 
     /** The player's craft in the solo world, for Out There. */
     private fun refreshResumeCraft() {
@@ -1802,7 +1904,7 @@ class ApogeeApp(private val host: AppHost) {
         if (career == careerMode || session != null) return
         cancelQuickPreparation()
         saveSoloWorld()
-        soloWorld = null
+        setSoloWorld(null)
         careerMode = career
         settings.careerMode = career
         refreshProgram()
@@ -1817,18 +1919,85 @@ class ApogeeApp(private val host: AppHost) {
         worldFirsts = program?.firsts?.toList() ?: emptyList()
     }
 
+    /** Writes the solo world now, on this thread. */
     private fun saveSoloWorld() {
         val world = soloWorld ?: return
-        synchronized(saving) { soloWorldStore.save(world.save()) }
-            .onFailure { Log.w(TAG, "Could not save the universe: ${it.message}") }
+        if (soloRefusal != null) return
+        val store = soloWorldStore
+        tellOutcome(saver.write(currentSlot.id, saver.ticket()) { store.save(world.save()).getOrThrow() })
     }
 
-    /** Held while the solo world is written, so two saves never overlap. */
-    private val saving = Any()
+    /**
+     * Saves the solo world while [running] steps it: taken between ticks and written off the game's
+     * thread. [done] is called on the main thread.
+     */
+    private fun saveBetweenTicks(running: GameSession, world: World, done: () -> Unit = {}) {
+        val slot = currentSlot.id
+        val store = soloWorldStore
+        // Before it's taken, so a save asked for later wins even if this one's taken after it.
+        val ticket = saver.ticket()
+        val taking = running.betweenTicks {
+            val save = runCatching { world.save() }
+            scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                var handedOver = false
+                try {
+                    val outcome = saver.write(slot, ticket) { store.save(save.getOrThrow()).getOrThrow() }
+                    host.runOnMain { try { tellOutcome(outcome) } finally { done() } }
+                    handedOver = true
+                } finally {
+                    if (!handedOver) host.runOnMain(done)
+                }
+            }
+        }
+        // No server to take it from.
+        if (!taking) done()
+    }
+
+    /** Says a save failed, once until one works again. On the main thread. */
+    private fun tellOutcome(outcome: com.rm.apogee.game.UniverseSaver.Outcome) {
+        if (outcome !is com.rm.apogee.game.UniverseSaver.Outcome.Failed) return
+        Log.w(TAG, "Could not save the universe: ${outcome.cause.message}")
+        if (outcome.first) tellNotSaved("Couldn't save the universe")
+    }
+
+    /** In flight it's a banner, else a toast, since the banner only shows with a craft to fly. */
+    private fun tellNotSaved(what: String) {
+        if (session != null && !leaving && hudState.telemetry.destroyed == null) {
+            hudState.banner = HudState.Banner("NOT SAVED", what, good = false, id = System.nanoTime())
+        } else {
+            host.toast(what)
+        }
+    }
+
+    private val saver = com.rm.apogee.game.UniverseSaver()
+
+    private var autosave: kotlinx.coroutines.Job? = null
+
+    /** The world being left, so its banner is about to go. */
+    private var leaving = false
+
+    /** Saves the world [running] steps every so often until it's left. */
+    private fun startAutosave(running: GameSession) {
+        val world = soloWorld ?: return
+        autosave?.cancel()
+        autosave = scope.launch {
+            var busy = false
+            while (true) {
+                kotlinx.coroutines.delay(if (host.oneThread) ONE_THREAD_AUTOSAVE_MILLIS else AUTOSAVE_MILLIS)
+                // Out of sight it was saved on the way, and only a hosted game goes on.
+                if (busy || session !== running || (running.hiddenFromView && !running.hostingOthers)) continue
+                busy = true
+                saveBetweenTicks(running, world) { busy = false }
+            }
+        }
+    }
 
     /** This world's save point file, and the note with its craft and time. */
     private fun savePointStore(): WorldStore = worldSlots.savePointStore(currentSlot)
     private fun savePointNote(): String = worldSlots.savePointNote(currentSlot)
+
+    /** What [saver] knows a world's save point by. */
+    private fun savePointKey(slot: String) = "$slot-savepoint"
 
     /** This world's save point, read from disk the first time it's asked for. */
     private fun currentSavePoint(): SavePoint? {
@@ -1849,17 +2018,30 @@ class ApogeeApp(private val host: AppHost) {
         val world = soloWorld ?: return
         val vessel = running.controlledId
         val slot = currentSlot.id
+        val store = savePointStore()
+        val note = savePointNote()
+        val ticket = saver.ticket()
         running.betweenTicks {
-            val save = world.save()
+            val taken = runCatching { world.save() }
             val at = host.timeNow()
-            host.runOnMain {
-                savePoints[slot] = SavePoint(save, vessel, at)
-                hudState.banner = HudState.Banner("SAVE POINT", "Taken at $at", good = true, id = System.nanoTime())
-            }
             scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                savePointStore().save(save)
-                    .onFailure { Log.w(TAG, "Could not keep the save point: ${it.message}") }
-                runCatching { worldFolder.write(savePointNote(), "${vessel ?: ""}\n$at\n") }
+                val outcome = saver.write(savePointKey(slot), ticket) {
+                    store.save(taken.getOrThrow()).getOrThrow()
+                    runCatching { worldFolder.write(note, "${vessel ?: ""}\n$at\n") }
+                }
+                host.runOnMain {
+                    when (outcome) {
+                        com.rm.apogee.game.UniverseSaver.Outcome.Saved -> {
+                            savePoints[slot] = SavePoint(taken.getOrThrow(), vessel, at)
+                            if (session === running) hudState.banner = HudState.Banner("SAVE POINT", "Taken at $at", good = true, id = System.nanoTime())
+                        }
+                        is com.rm.apogee.game.UniverseSaver.Outcome.Failed -> {
+                            Log.w(TAG, "Could not keep the save point: ${outcome.cause.message}")
+                            tellNotSaved("Couldn't keep the save point")
+                        }
+                        com.rm.apogee.game.UniverseSaver.Outcome.Stale -> Unit
+                    }
+                }
             }
         }
     }
@@ -1874,7 +2056,7 @@ class ApogeeApp(private val host: AppHost) {
         for (problem in world.restore(save)) Log.w(TAG, "Rewind: $problem")
         if (careerMode && world.program == null) world.program = com.rm.apogee.core.career.Program()
         world.ensureStructures()
-        soloWorld = world
+        setSoloWorld(OpenedUniverse(world, null))
         saveSoloWorld()
         pendingResume = resume?.takeIf { id -> world.vessel(com.rm.apogee.core.craft.VesselId(id)) != null }
         pendingLaunchDesign = if (pendingResume == null) design else null
@@ -1895,22 +2077,36 @@ class ApogeeApp(private val host: AppHost) {
     }
 
     private fun leaveWorld() {
+        autosave?.cancel(); autosave = null
         // Before tearing the session down. A tutorial's world isn't kept.
-        if (session != null && !tutorialFlight) saveSoloWorld()
+        leaving = true
+        try {
+            if (session != null && !tutorialFlight) {
+                try {
+                    saveSoloWorld()
+                } catch (e: Throwable) {
+                    // Leaving goes on whatever the save does.
+                    Log.w(TAG, "Could not save the universe: ${e.message}")
+                    host.toast("Couldn't save the universe")
+                }
+            }
 
-        flightSettingsOpen = false
-        flightControllerOpen = false
-        session?.stop(); session = null
-        stopHostingInBackground()
-        builderSession?.stop(); builderSession = null
-        perfHints?.close(); perfHints = null
+            flightSettingsOpen = false
+            flightControllerOpen = false
+            session?.stop(); session = null
+            stopHostingInBackground()
+            builderSession?.stop(); builderSession = null
+            perfHints?.close(); perfHints = null
 
-        host.hideSurface()
-        renderer = null
-        rendererTerrainSource = null
+            host.hideSurface()
+            renderer = null
+            rendererTerrainSource = null
 
-        frameBus.clear()
-        hudState.reset()
+            frameBus.clear()
+            hudState.reset()
+        } finally {
+            leaving = false
+        }
         if (!host.fullscreenMenus) host.fullscreen(false)
     }
 
@@ -2241,6 +2437,7 @@ class ApogeeApp(private val host: AppHost) {
                     hudState.canRewind = flyingSolo && hudState.warpAllowed && !hudState.warpShared
                     hudState.savePoint = currentSavePoint()?.at
                     hudState.canRevert = launchPoint != null
+                    hudState.canRestart = tutorialFlight && flownTutorial != null
                 }
 
                 frameBus.latest()?.latest?.let { frame ->
@@ -2269,16 +2466,10 @@ class ApogeeApp(private val host: AppHost) {
         if (tutorialFlight && session != null) return
         val world = soloWorld ?: return
         val running = session
-        // In flight the server is still stepping it, so it's taken between ticks and written off
-        // the game's thread so the game doesn't stall.
-        if (running == null) saveSoloWorld()
-        else running.betweenTicks {
-            val save = world.save()
-            scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                synchronized(saving) { soloWorldStore.save(save) }
-                    .onFailure { Log.w(TAG, "Could not save the universe: ${it.message}") }
-            }
-        }
+        // In flight the server is still stepping it. On one thread it never is just now, and a page
+        // that's closing won't run anything later.
+        if (running == null || host.oneThread) saveSoloWorld()
+        else saveBetweenTicks(running, world)
     }
 
     /** Back from the background. */
@@ -2307,6 +2498,10 @@ class ApogeeApp(private val host: AppHost) {
     }
 
     private companion object {
+        /** How often a world being flown is saved, and on one thread, where it holds up the game, in ms. */
+        const val AUTOSAVE_MILLIS = 60_000L
+        const val ONE_THREAD_AUTOSAVE_MILLIS = 180_000L
+
         /** How long a hosted game out of sight waits with nobody in before it closes, and how often its notice changes, in ms. */
         const val ALONE_MILLIS = 5L * 60_000L
         const val BACKGROUND_REFRESH_MILLIS = 10_000L

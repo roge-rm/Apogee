@@ -4,6 +4,7 @@ import com.rm.apogee.core.math.Quat
 import com.rm.apogee.core.math.Vec3
 import com.rm.apogee.core.part.MeshSpec
 import com.rm.apogee.platform.AtomicReference
+import com.rm.apogee.platform.System
 import kotlin.concurrent.Volatile
 
 /**
@@ -68,6 +69,9 @@ class RenderItem(
     private var scaleRoom: Vec3? = null
     private var colourRoom: FloatArray? = null
 
+    /** Keyed with [cloudKey]: it moves with the air and the ground, and its slot may be used again. */
+    val isWeather: Boolean get() = key and WEATHER_BIT != 0L
+
     /** This item's own scale room, to set and pass as [scale] to [refill]. */
     fun ownScale(): Vec3 = scaleRoom ?: Vec3().also { scaleRoom = it }
 
@@ -114,9 +118,10 @@ class RenderItem(
 
         /** A weather lobe and its optional cirrus streak; separate from craft and effect keys. */
         fun cloudKey(shape: Long, slot: Int, streak: Int = 0): Long =
-            ((shape shl 18) xor (slot.toLong() shl 2) xor streak.toLong()) and KEY_MASK or (1L shl 62)
+            ((shape shl 18) xor (slot.toLong() shl 2) xor streak.toLong()) and KEY_MASK or WEATHER_BIT
 
         private const val KEY_MASK = (1L shl 60) - 1
+        private const val WEATHER_BIT = 1L shl 62
         private const val PART_BIT = 1L shl 61
         private const val EFFECT_BIT = 1L shl 60
     }
@@ -155,8 +160,8 @@ class RenderFrame(
     val nearestDistance: Double = 0.0,
     /**
      * Smoke, dust, spray, rain and bolts: [particleShapes] shapes of six camera-relative vertices,
-     * [com.rm.apogee.game.Effects.VERTEX_FLOATS] floats each. Shared with the game thread's triple
-     * buffer, so only read it this frame.
+     * [com.rm.apogee.game.Effects.VERTEX_FLOATS] floats each. Shared with the game thread's few
+     * buffers, so only read it while the bus still has this frame.
      */
     val particles: FloatArray? = null,
     val particleShapes: Int = 0,
@@ -172,6 +177,11 @@ class RenderFrame(
     val shadowRadius: Double = 0.0,
     /** How far the far pass reaches, in metres. Further on a map of the whole system. */
     val farReach: Double = FAR_REACH,
+    /**
+     * Frames of one run blend into each other as they're drawn. A new number is a cut, as for
+     * another craft or camera. 0 is always drawn as it is, the moment it's out.
+     */
+    val blendRun: Long = 0L,
 ) {
     companion object {
         /** The far pass's usual reach: a planet and its moons. */
@@ -277,6 +287,8 @@ class WorldView(
      * y, z and reach, then the beam's way and the cosine of its edge (past -1 for all round).
      */
     val lamps: DoubleArray = NO_LAMPS,
+    /** Which lamp each of [lamps] is, from frame to frame. Empty for unknown. */
+    val lampKeys: LongArray = NO_LAMP_KEYS,
     /** The colours of this world's air. */
     val sky: SkyColours = SkyColours.TERRA,
     /** How big the star looks, as its angular radius in radians. 0 for none drawn. */
@@ -293,6 +305,7 @@ class WorldView(
         /** Liquid methane: murkier, and the reds and browns last. */
         val AURANTIA_WATER = floatArrayOf(28f, 20f, 12f)
         val NO_LAMPS = DoubleArray(0)
+        val NO_LAMP_KEYS = LongArray(0)
 
         /** Lamps the renderer can light with at once: the shaders' LAMPS. */
         const val MAX_LAMPS = 8
@@ -302,13 +315,16 @@ class WorldView(
 
 /**
  * The lock-free hand-off from the game thread to the GL thread. It keeps the two latest frames so
- * the renderer can interpolate: the sim runs at 60 Hz and the server streams at 20, while the
- * display may run at 60, 90 or 120.
+ * the renderer can blend between them (see [FramePlayback]): frames are built at up to 60 a second,
+ * while the display may run at 60, 90 or 120.
  */
 class FrameBus {
 
-    /** The two newest frames, with the numbers [publish] gave them. */
-    class Pair(val previous: RenderFrame?, val latest: RenderFrame, val previousSequence: Long, val latestSequence: Long)
+    /** The two newest frames, with the numbers [publish] gave them and when the latest went out. */
+    class Pair(
+        val previous: RenderFrame?, val latest: RenderFrame, val previousSequence: Long, val latestSequence: Long,
+        val publishedNanos: Long,
+    )
 
     /** A [Pair], or a new [Cleared] each clear, so a publish that read before a clear can't land after it. */
     private val frames = AtomicReference<Any>(Cleared())
@@ -320,6 +336,9 @@ class FrameBus {
     @Volatile var viewWidth = 0
     @Volatile var viewHeight = 0
 
+    /** The time between draws in nanoseconds, eased, set by the renderer. 0 until it draws. */
+    @Volatile var drawInterval = 0L
+
     /**
      * Frames numbered below this are done with on the GL thread, items and all. Set by the GL
      * thread only, after drawing, and never goes down. See [RenderItemPool].
@@ -328,13 +347,15 @@ class FrameBus {
         private set
 
     /** Publishes [frame] and returns its number, higher than any published before it. */
-    fun publish(frame: RenderFrame): Long {
+    fun publish(frame: RenderFrame): Long = publish(frame, System.nanoTime())
+
+    internal fun publish(frame: RenderFrame, at: Long): Long {
         while (true) {
             val read = frames.get()
             val current = read as? Pair
             // Taken after reading current, so it's above current's even if another publish got in first.
             val sequence = numbers.incrementAndGet()
-            val next = Pair(current?.latest, frame, current?.latestSequence ?: 0L, sequence)
+            val next = Pair(current?.latest, frame, current?.latestSequence ?: 0L, sequence, at)
             if (frames.compareAndSet(read, next)) return sequence
         }
     }

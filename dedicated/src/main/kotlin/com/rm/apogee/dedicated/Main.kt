@@ -38,18 +38,23 @@ fun main(): Unit = runBlocking {
     val world = World.default(catalog)
 
     // Load a world if there is one. A fresh directory is a normal first run.
-    val loaded = store.loadWithFallback()
-    if (loaded == null) {
-        log.info("No saved world at ${store.path}; starting a new one")
-    } else {
-        val (save, warning) = loaded
-        warning?.let { log.warn(it) }
-        val problems = world.restore(save)
-        problems.forEach { log.warn(it) }
-        log.info(
-            "Loaded world: ${world.vessels.size} craft, " +
-                "universe time ${"%.0f".format(world.time)}s"
-        )
+    when (val opened = store.open()) {
+        WorldStore.Opened.Nothing -> log.info("No saved world at ${store.path}; starting a new one")
+        WorldStore.Opened.SetAside -> log.warn("The world at ${store.path} couldn't be read. It's kept beside it as .unreadable; starting a new one")
+        // Goes no further, since the autosave would replace it.
+        is WorldStore.Opened.Newer -> waitForStop(log, "The world at ${store.path} is from a newer version. Update the server to run it")
+        WorldStore.Opened.Stuck -> waitForStop(log, "The world at ${store.path} couldn't be read or moved aside")
+        is WorldStore.Opened.Loaded -> {
+            opened.warning?.let { log.warn(it) }
+            val problems = world.restore(opened.save)
+            problems.forEach { log.warn(it) }
+            // Craft this build has no parts for are left out, so keep the save that has them.
+            if (world.vessels.size < opened.save.vessels.size && !store.keepCopy()) log.warn("Couldn't keep a copy of the save as it was")
+            log.info(
+                "Loaded world: ${world.vessels.size} craft, " +
+                    "universe time ${"%.0f".format(world.time)}s"
+            )
+        }
     }
 
     val server = GameServer(
@@ -116,7 +121,11 @@ fun main(): Unit = runBlocking {
         return taken.get() ?: world.save()
     }
 
-    fun saveWorld(reason: String): Result<Unit> =
+    // One save at a time, taken and written, since they share a temporary file and an older one
+    // mustn't land last. The tick thread never takes it, so waiting on a tick while holding it is safe.
+    val saveLock = Any()
+
+    fun saveWorld(reason: String): Result<Unit> = synchronized(saveLock) {
         store.save(worldNow())
             .onSuccess {
                 log.info(
@@ -125,9 +134,11 @@ fun main(): Unit = runBlocking {
                 )
             }
             .onFailure { log.error("Save failed ($reason): ${it.message}") }
+    }
 
     if (settings.autosaveSeconds > 0) {
-        scope.launch {
+        // Off the tick's dispatcher, since a save blocks.
+        scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(settings.autosaveSeconds * 1_000L)
                 saveWorld("autosave")
@@ -223,6 +234,19 @@ fun main(): Unit = runBlocking {
     saveWorld("stop")
     scope.cancel()
     log.info("Stopped")
+}
+
+/** Logs [why] and stays up, doing nothing, until told to stop. Exiting would only get it restarted. */
+private fun waitForStop(log: LogRing, why: String): kotlin.Nothing {
+    log.error(why)
+    Runtime.getRuntime().addShutdownHook(
+        Thread {
+            log.info("Stopped")
+            // A stop that was asked for isn't a failure.
+            Runtime.getRuntime().halt(0)
+        }
+    )
+    while (true) Thread.sleep(Long.MAX_VALUE)
 }
 
 /** How long a save waits for a gap between ticks, in seconds, before taking the world as it is. */

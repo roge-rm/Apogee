@@ -19,6 +19,17 @@ interface Folder {
 
     fun delete(name: String): Boolean
 
+    /**
+     * Gives a file another name, one that isn't taken. False if it couldn't, with the file still
+     * there under its old name.
+     */
+    fun rename(name: String, to: String): Boolean {
+        // Throwable, since a full browser storage throws one that isn't an Exception.
+        val text = try { read(name) } catch (_: Throwable) { null } ?: return false
+        try { write(to, text) } catch (_: Throwable) { return false }
+        return delete(name)
+    }
+
     fun exists(name: String): Boolean
 
     /** When the file was last written, in ms since 1970, or 0 if it doesn't exist. */

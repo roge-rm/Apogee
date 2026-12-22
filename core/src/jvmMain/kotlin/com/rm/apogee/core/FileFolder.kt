@@ -26,6 +26,9 @@ class FileFolder(private val directory: File) : Folder {
 
     override fun delete(name: String): Boolean = File(directory, name).delete()
 
+    /** The file itself is moved, so one that isn't text keeps every byte. */
+    override fun rename(name: String, to: String): Boolean = File(directory, name).renameTo(File(directory, to))
+
     override fun exists(name: String): Boolean = File(directory, name).exists()
 
     override fun lastModified(name: String): Long = File(directory, name).let { if (it.exists()) it.lastModified() else 0L }

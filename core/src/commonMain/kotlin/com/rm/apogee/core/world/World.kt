@@ -1984,6 +1984,7 @@ class World(
         pendingEvents.add(WorldEvent.VesselDestroyed(absorbed.id, if (dock != null) "docked to ${keeper.name}" else "joined to ${keeper.name}"))
         pendingEvents.add(WorldEvent.VesselStructureChanged(keeper.id))
         reseat(keeper)
+        program?.joined(this, keeper, absorbed)
         return keeper
     }
 
@@ -2876,6 +2877,7 @@ class World(
         val child = if (vessel.design.parts[part].parentIndex == partner) part else partner
         val parent = vessel.design.parts[child].parentIndex
         val origin = vessel.design.parts[child].dockedFrom
+        val owners = ownersOf(vessel)
         val port = vessel.defs[child].module<com.rm.apogee.core.part.DockingPort>()
         val ref = port?.let { com.rm.apogee.core.physics.PortRef(vessel, child, it).update() }
         // Clear the rings' hold on each other, then cut between them.
@@ -2890,7 +2892,12 @@ class World(
             spawned.ownerName = origin.ownerName
             spawned.redesign(spawned.design.copy(name = origin.name, orientation = origin.orientation))
             spawned.control.throttle = origin.throttle
+        } else if (owners.singleOrNull() == vessel.owner) {
+            // Its ring doesn't say whose it was, but everything here is one player's.
+            spawned.owner = vessel.owner
+            spawned.ownerName = vessel.ownerName
         }
+        program?.undocked(this, vessel, spawned)
         justSeparated[pairKey(vessel.id.raw, spawned.id.raw)] = time + UNDOCK_GRACE
         vessel.wake(); spawned.wake()
         pendingEvents.add(WorldEvent.Undocked(vessel.id, spawned.id, ref?.face?.copy() ?: vessel.body.position.copy(), vessel.referenceBodyId))
@@ -3236,6 +3243,7 @@ class World(
             // Lifted off and set down next to the truck, not pushed away.
             setDownBeside(vessel, debris)
             vesselsById[debris.id] = debris
+            program?.cameOff(this, vessel, debris)
             justSeparated[pairKey(vessel.id.raw, debris.id.raw)] = time + SEPARATION_GRACE
             pendingEvents.add(WorldEvent.VesselStructureChanged(vessel.id))
             pendingEvents.add(WorldEvent.VesselSpawned(debris.id))
@@ -3262,6 +3270,7 @@ class World(
         debris.body.position.addInPlace(scratch)
 
         vesselsById[debris.id] = debris
+        program?.cameOff(this, vessel, debris)
         // The halves overlap as they part and can meet again if the craft turns or the spent half
         // drags more. Neither is a collision.
         justSeparated[pairKey(vessel.id.raw, debris.id.raw)] = time + SEPARATION_GRACE
@@ -4755,6 +4764,7 @@ class World(
             debris.body.linearVelocity.setTo(pointVelocity)
             debris.body.angularVelocity.setTo(angularVelocity)
             vesselsById[debris.id] = debris
+            program?.cameOff(this, vessel, debris)
             pendingEvents.add(WorldEvent.VesselSpawned(debris.id))
             spawned.add(debris.id)
             if (debris.body.mass < WRECKAGE_KG && debris.defs.none { it.module<com.rm.apogee.core.part.Command>() != null }) {
@@ -5751,7 +5761,7 @@ class World(
                 temperature = vessel.temperature.toList(),
                 anchored = vessel.anchored,
                 afloat = vessel.anchored && vessel.afloat,
-                log = vessel.log,
+                log = vessel.log?.duplicate(),
                 hailCheckedTo = hailCheckedTo[vessel.id.raw],
                 sleepPosition = sleep?.first,
                 sleepRotation = sleep?.second,
@@ -5898,7 +5908,7 @@ class World(
             vessel.control.keepTrim = saved.keepTrim
             vessel.ballonet = saved.ballonet
             vessel.stunnedUntil = saved.stunnedUntil
-            vessel.log = saved.log
+            vessel.log = saved.log?.duplicate()
             saved.hailCheckedTo?.let { hailCheckedTo[saved.id] = it }
             vessel.surveyBody = saved.surveyBody
             vessel.surveyProgress = saved.surveyProgress
@@ -6493,7 +6503,7 @@ class World(
         val turn = quatFromTo(facing.addScaledInPlace(up, -(facing dot up)).normalizeInPlace(), out)
         val suit = spawnAt(suitDesign(member.name), craft.referenceBodyId, position, velocity, (turn * rotation).normalizeInPlace(), seat = false)
         suit.owner = member.owner
-        program?.launched(suit)
+        program?.steppedOut(suit, craft)
         suit.ownerName = craft.ownerName
         suit.control.rcsEnabled = true
         // Treading water at that depth, and as cold as when they climbed in, less what they've

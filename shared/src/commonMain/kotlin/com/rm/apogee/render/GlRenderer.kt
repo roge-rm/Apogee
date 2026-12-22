@@ -234,7 +234,7 @@ class GlRenderer(
         val shader = (if (field == null) seaBakedProgram else seaProgram) ?: return
         shader.use()
         shader.setMat4("uViewProjection", nearViewProjection.m)
-        placeSea(sea, cameraPos, shader, world.time, world.warp)
+        placeSea(sea, cameraPos, shader, frameTime, world.warp)
         shader.setVec3("uSunDirection", world.sunDirection.x.toFloat(), world.sunDirection.y.toFloat(), world.sunDirection.z.toFloat())
         shader.setFloat("uAtmosphereFactor", atmosphereFactorAt(world))
         shader.setFloat("uHazeDistance", (world.atmosphereScaleHeight * 8.0).toFloat())
@@ -250,7 +250,7 @@ class GlRenderer(
         shader.setFloat("uUnderwater", if (world.underwater) 1f else 0f)
         applyShadowUniforms(shader, true)
         applyLamps(shader, true)
-        if (field != null) applyTsunami(shader, field, world.radius, cameraPos, world.time)
+        if (field != null) applyTsunami(shader, field, world.radius, cameraPos, frameTime)
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDisable(GLES30.GL_CULL_FACE)
@@ -379,19 +379,16 @@ class GlRenderer(
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
 
-        val pair = frameBus.latest() ?: return
+        val pair = playback.pick(frameBus.latest(), now)
+        frameBus.drawInterval = playback.drawInterval
+        if (pair == null) return
         val latest = pair.latest
-        val previous = pair.previous
-
-        // The interpolation factor between the two newest published states. The server streams at
-        // 20 Hz and the display runs at 60 to 120, so drawing the newest state as is would judder.
-        val alpha = if (previous == null) {
-            1.0
-        } else {
-            val span = (latest.timestampNanos - previous.timestampNanos).toDouble()
-            if (span <= 0.0) 1.0
-            else ((now - previous.timestampNanos).toDouble() / span).coerceIn(0.0, 1.0)
-        }
+        // Null where the two frames don't blend, so everything's drawn where the latest has it.
+        val previous = pair.previous.takeIf { playback.blending }
+        val alpha = playback.alpha
+        carry = if (previous != null) frameCarry.also { it.set(previous, latest) } else null
+        val time = latest.world?.time ?: 0.0
+        frameTime = previous?.world?.let { lerp(it.time, time, alpha) } ?: time
 
         val cameraPos = interpolateCamera(previous, latest, alpha)
         fogUp.setTo(cameraPos).let { if (it.lengthSq > 0.0) it.normalizeInPlace() else it.setTo(0.0, 1.0, 0.0) }
@@ -409,7 +406,7 @@ class GlRenderer(
                 interpolatedBodyRotation.setTo(now.bodyRotation)
             }
         }
-        frameLampCount = latest.world?.let { placeLamps(it, cameraPos) } ?: 0
+        frameLampCount = latest.world?.let { placeLamps(it, previous?.world, alpha, cameraPos) } ?: 0
         frameSea[0] = (-cameraPos.x).toFloat(); frameSea[1] = (-cameraPos.y).toFloat(); frameSea[2] = (-cameraPos.z).toFloat()
         frameSea[3] = (latest.world?.seaRadius ?: 0.0).toFloat()
         latest.world?.water?.copyInto(frameWater)
@@ -469,7 +466,8 @@ class GlRenderer(
         }
 
         // --- near pass: craft ----------------------------------------------
-        val nearPlane = (latest.nearestDistance * 0.5).coerceIn(NEAR_NEAR_PLANE, MAX_NEAR_PLANE)
+        val nearest = previous?.let { minOf(it.nearestDistance, latest.nearestDistance) } ?: latest.nearestDistance
+        val nearPlane = (nearest * 0.5).coerceIn(NEAR_NEAR_PLANE, MAX_NEAR_PLANE)
         nearProjection.setPerspective(latest.fovYRadians, aspect, nearPlane, NEAR_FAR_PLANE)
         nearViewProjection.setMultiplied(nearProjection, viewMatrix)
         // The patch belongs in the near pass: the far pass starts at 100 m, which would leave the
@@ -495,9 +493,10 @@ class GlRenderer(
         mark(12)
         latest.particles?.let { particles ->
             val world = latest.world
+            particlesBefore(previous, latest, alpha, cameraPos)
             particleRenderer?.draw(
                 particles, latest.particleShapes, nearViewProjection.m,
-                (world?.fogDistance ?: WorldView.CLEAR_FOG).toFloat(), frameFog,
+                (world?.fogDistance ?: WorldView.CLEAR_FOG).toFloat(), frameFog, particleShift, particleBack,
             ) { setDustFog(it, world) }
         }
         mark(11)
@@ -519,6 +518,39 @@ class GlRenderer(
         // Done with these frames' items, so the frame builder can fill older ones again.
         frameBus.drawn(pair)
     }
+
+    /** Which frames to draw between, and how far along. */
+    private val playback = FramePlayback()
+    private val frameCarry = FrameCarry()
+    /** [frameCarry] while this draw blends two frames, or null. */
+    private var carry: FrameCarry? = null
+    /** Universe time as drawn. */
+    private var frameTime = 0.0
+
+    private val particleShift = FloatArray(3)
+    private var particleBack = 0f
+
+    /**
+     * Particles are placed from the latest frame's camera at its time. Works out how to draw them
+     * at this draw's: moved with the ground to where [cameraPos] sees them, and each back along its
+     * own way by [particleBack] seconds.
+     */
+    private fun particlesBefore(previous: RenderFrame?, latest: RenderFrame, alpha: Double, cameraPos: Vec3) {
+        particleShift.fill(0f); particleBack = 0f
+        val world = latest.world ?: return
+        if (previous == null) return
+        world.bodyRotation.inverseRotate(latest.cameraPosition, scratchParticle)
+        interpolatedBodyRotation.rotate(scratchParticle, scratchParticle).subInPlace(cameraPos)
+        particleShift[0] = scratchParticle.x.toFloat()
+        particleShift[1] = scratchParticle.y.toFloat()
+        particleShift[2] = scratchParticle.z.toFloat()
+        // Paused, they hold still. A long gap between frames only moves them a tenth of a second.
+        if (world.warp > 0.0) {
+            val span = (latest.timestampNanos - previous.timestampNanos) / 1e9
+            particleBack = ((1.0 - alpha) * span.coerceIn(0.0, 0.1)).toFloat()
+        }
+    }
+    private val scratchParticle = Vec3()
 
     /** The air's colour over distance, for every lit shader. This world's. */
     private fun setHaze(shader: ShaderProgram, world: WorldView?) {
@@ -636,7 +668,7 @@ class GlRenderer(
         shader.setVec3("uSunDirection", world.sunDirection.x.toFloat(), world.sunDirection.y.toFloat(), world.sunDirection.z.toFloat())
         // Cells about 40 km across, drifting one across in a couple of hours.
         shader.setFloat("uNoiseScale", (world.radius / CLOUD_SHELL_CELL).toFloat())
-        shader.setFloat("uDrift", ((world.time / CLOUD_SHELL_DRIFT) % 1_000.0).toFloat())
+        shader.setFloat("uDrift", ((frameTime / CLOUD_SHELL_DRIFT) % 1_000.0).toFloat())
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         GLES30.glDepthMask(false)
@@ -706,7 +738,7 @@ class GlRenderer(
         shader.setMat4("uViewProjection", viewProjection)
         shader.setVec3("uSunDirection", world.sunDirection.x.toFloat(), world.sunDirection.y.toFloat(), world.sunDirection.z.toFloat())
         shader.setFloat("uNoiseScale", (world.radius / HURRICANE_VEIL_CELL).toFloat())
-        shader.setFloat("uDrift", ((world.time / CLOUD_SHELL_DRIFT) % 1_000.0).toFloat())
+        shader.setFloat("uDrift", ((frameTime / CLOUD_SHELL_DRIFT) % 1_000.0).toFloat())
         shader.setFloat("uAlpha", alpha)
         shader.setFloat("uFrom", from)
         shader.setFloat("uTo", to)
@@ -899,6 +931,7 @@ class GlRenderer(
             world,
             frameDaylight,
             frameFog,
+            frameTime,
         ) { setDustFog(it, world) }
     }
 
@@ -932,7 +965,7 @@ class GlRenderer(
         shader.setVec3("uBodyCentre", (-cameraPos.x).toFloat(), (-cameraPos.y).toFloat(), (-cameraPos.z).toFloat())
         shader.setFloat("uSeaReach", if (world.sea != null) world.seaReach.toFloat() else 0f)
         shader.setFloat("uTide", world.tide.toFloat())
-        if (shader !== terrainCalmProgram) applyTsunami(shader, world.tsunami, world.radius, cameraPos, world.time)
+        if (shader !== terrainCalmProgram) applyTsunami(shader, world.tsunami, world.radius, cameraPos, frameTime)
         shader.setFloat("uMethane", if (world.water === WorldView.AURANTIA_WATER) 1f else 0f)
         world.sky.seaSky.let { shader.setVec3("uSeaSky", it[0], it[1], it[2]) }
     }
@@ -1372,7 +1405,7 @@ class GlRenderer(
     private val partners: List<RenderItem?> get() = matcher.partners
 
     private fun matchPrevious(items: List<RenderItem>, previousItems: List<RenderItem>?) =
-        matcher.match(items, previousItems)
+        matcher.match(items, previousItems, carry.takeIf { previousItems != null })
 
     /**
      * The see-through items, far to near. Cloud lobes are drawn many per call, one distance band at
@@ -1517,7 +1550,7 @@ class GlRenderer(
         run {
             val position: Vec3
             val rotation: Quat
-            if (prevItem != null && prevItem.shape == item.shape) {
+            if (prevItem != null) {
                 interpolatedPosition.setTo(
                     lerp(prevItem.position.x, item.position.x, alpha),
                     lerp(prevItem.position.y, item.position.y, alpha),
@@ -1578,7 +1611,8 @@ class GlRenderer(
         }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         val world = latest.world ?: return
-        val focus = latest.shadowFocus ?: return
+        val latestFocus = latest.shadowFocus ?: return
+        val focus = previous?.shadowFocus?.let { it.copy().mulInPlace(1.0 - alpha).addScaledInPlace(latestFocus, alpha) } ?: latestFocus
         if (!shadowQuality.on) return
 
         val day = frameDaylight >= 0.3f
@@ -1640,19 +1674,20 @@ class GlRenderer(
         val size = shadowQuality.nearSize
         val map = nearMap?.takeIf { it.size == size } ?: run { nearMap?.release(); ShadowMap(size).also { nearMap = it } }
         val reach = latest.shadowRadius.coerceAtLeast(20.0)
+        val latestFocus = latest.shadowFocus ?: focus
         nearFrustum.update(toLight, focus, cameraPos, reach, reach + 400.0, size)
         map.begin()
         val shader = vesselDepth ?: return
         shader.use()
         shader.setMat4("uViewProjection", nearFrustum.viewProjection)
-        shadowMatcher.match(latest.items, previous?.items)
+        shadowMatcher.match(latest.items, previous?.items, carry)
         // By shape, many to a call where there's more than one, as the main pass draws them. One
         // call each was 800 calls a frame for the launch complex alone.
         val batching = vesselDepthInstanced != null && shadowBuffer[0] != 0
         for ((index, item) in latest.items.withIndex()) {
             // Solid, lit things cast shadows, not cloud, flame, vapour or rain.
             if (item.color[3] < 0.999f || item.ambient >= 1f || item.wrap || item.shape is CloudPuff || item.decal > 0) continue
-            if (item.position.distanceTo(focus) > reach * 1.5 + 30.0) continue
+            if (item.position.distanceTo(latestFocus) > reach * 1.5 + 30.0) continue
             if (batching) {
                 val byCaps = shadowGroups.getOrPut(item.shape) { arrayOfNulls(4) }
                 (byCaps[item.caps] ?: IntList().also { byCaps[item.caps] = it }).add(index)
@@ -1664,7 +1699,7 @@ class GlRenderer(
         if (batching) drawShadowBatches(latest.items, alpha, cameraPos, shader)
         scatterRenderer?.drawDepth(
             terrainSource.scatter.drawList(), interpolatedBodyRotation, cameraPos,
-            nearFrustum.viewProjection, world, focus, reach,
+            nearFrustum.viewProjection, world, focus, reach, frameTime,
         )
         // Not the sea: its shadow made the seabed a dark square round the craft through clear
         // shallows. Waves are shaded by their slope anyway.
@@ -1709,7 +1744,7 @@ class GlRenderer(
         shader.setFloat("uSeaReach", 0f)
         shader.setFloat("uTide", world.tide.toFloat())
         // With the tsunami's water, as the colour pass has it.
-        applyTsunami(shader, world.tsunami, world.radius, cameraPos, world.time)
+        applyTsunami(shader, world.tsunami, world.radius, cameraPos, frameTime)
         shader.setVec3("uBodyCentre", (-cameraPos.x).toFloat(), (-cameraPos.y).toFloat(), (-cameraPos.z).toFloat())
         val groundWorld = interpolatedBodyRotation.rotate(ground, Vec3())
         for (entry in terrainSource.drawList()) {
@@ -1759,18 +1794,26 @@ class GlRenderer(
      * [world]'s lamps into [frameLamps], camera-relative, on the ground as turned this frame, so a
      * pool stays put.
      */
-    private fun placeLamps(world: WorldView, cameraPos: Vec3): Int {
+    private fun placeLamps(world: WorldView, before: WorldView?, alpha: Double, cameraPos: Vec3): Int {
         val count = minOf(world.lamps.size / WorldView.LAMP_FLOATS, WorldView.MAX_LAMPS)
         for (k in 0 until count) {
             val o = WorldView.LAMP_FLOATS * k
-            scratchLamp.setTo(world.lamps[o], world.lamps[o + 1], world.lamps[o + 2])
+            // Its place in the frame before, as the nearest lamps change order. New, it stays put.
+            val key = if (before != null && k < world.lampKeys.size) before.lampKeys.indexOf(world.lampKeys[k]) else -1
+            val was = if (key >= 0) before!!.lamps else world.lamps
+            val p = if (key >= 0) WorldView.LAMP_FLOATS * key else o
+            scratchLamp.setTo(
+                lerp(was[p], world.lamps[o], alpha), lerp(was[p + 1], world.lamps[o + 1], alpha), lerp(was[p + 2], world.lamps[o + 2], alpha),
+            )
             interpolatedBodyRotation.rotate(scratchLamp, scratchLamp).subInPlace(cameraPos)
             frameLamps[4 * k] = scratchLamp.x.toFloat()
             frameLamps[4 * k + 1] = scratchLamp.y.toFloat()
             frameLamps[4 * k + 2] = scratchLamp.z.toFloat()
             frameLamps[4 * k + 3] = world.lamps[o + 3].toFloat()
             // The beam turned with the ground, and its edge.
-            scratchLamp.setTo(world.lamps[o + 4], world.lamps[o + 5], world.lamps[o + 6])
+            scratchLamp.setTo(
+                lerp(was[p + 4], world.lamps[o + 4], alpha), lerp(was[p + 5], world.lamps[o + 5], alpha), lerp(was[p + 6], world.lamps[o + 6], alpha),
+            )
             interpolatedBodyRotation.rotate(scratchLamp, scratchLamp)
             frameBeams[4 * k] = scratchLamp.x.toFloat()
             frameBeams[4 * k + 1] = scratchLamp.y.toFloat()

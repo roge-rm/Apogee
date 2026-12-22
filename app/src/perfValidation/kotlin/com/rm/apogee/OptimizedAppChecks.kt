@@ -68,9 +68,9 @@ class OptimizedAppChecks(private val context: android.content.Context) {
         repeat(30) { world.step(1.0 / 60.0) }
         store.save(world.save()).getOrThrow()
         File(directory, "world.json").writeText("broken")
-        val fallback = store.loadWithFallback()!!
-        assertNotNull("backup warning", fallback.second)
-        assertEquals(savedAt, fallback.first.universeTime, 0.0)
+        val fallback = store.open() as WorldStore.Opened.Loaded
+        assertNotNull("backup warning", fallback.warning)
+        assertEquals(savedAt, fallback.save.universeTime, 0.0)
     }
 
     fun careerUnlocksAndLegacyBoosterGrantSurviveSave() {

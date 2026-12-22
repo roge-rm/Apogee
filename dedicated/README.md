@@ -98,6 +98,8 @@ old world alone. One backup (`world.json.bak`) is kept, and the server falls bac
 to it if the live file won't parse. A craft whose parts no longer exist is
 skipped and named in the log.
 
+If the world is from a newer version, or can't be read or moved aside, the server logs why and stays up without listening or saving until it's stopped.
+
 ## The control channel
 
 The admin channel uses a Unix socket protected by file permissions. Requests are one line of tab separated fields, with one line of JSON returned:

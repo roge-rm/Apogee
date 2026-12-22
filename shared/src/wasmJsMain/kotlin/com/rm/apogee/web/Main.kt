@@ -209,6 +209,7 @@ private class WebHost(private val canvas: HTMLCanvasElement, override val settin
     override val savesToFiles = true
     override val keyboardFirst: Boolean get() = !touchScreen()
     override val networked = false
+    override val oneThread = true
 
     private var renderer: GlRenderer? = null
     private var frame = 0

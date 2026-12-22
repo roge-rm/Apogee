@@ -197,7 +197,11 @@ class TerrainBuilder(
             built.clear()
             centres.clear()
         }
-        if (workers.isEmpty()) startWorkers(scope)
+        // A frame still being built as the game ends can get here after [stop].
+        synchronized(lock) {
+            if (stopped) return
+            if (workers.isEmpty()) startWorkers(scope)
+        }
 
         // Reach: past the horizon, which on a sphere is sqrt(2Rh) away.
         val horizon = kotlin.math.sqrt(2.0 * body.radius * altitude.coerceAtLeast(1.0))
@@ -516,10 +520,10 @@ class TerrainBuilder(
     }
 
     fun stop() {
-        stopped = true
-        workers.forEach { it.cancel() }
-        workers = emptyList()
         synchronized(lock) {
+            stopped = true
+            workers.forEach { it.cancel() }
+            workers = emptyList()
             wanted = emptyList()
             inFlight.clear()
         }

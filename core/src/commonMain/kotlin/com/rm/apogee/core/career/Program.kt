@@ -123,6 +123,77 @@ class Program(val tree: TechTree = TechTree.stock) {
         )
     }
 
+    /** [suit] climbed out of [craft]. */
+    fun steppedOut(suit: Vessel, craft: Vessel) {
+        launched(suit)
+        suit.log?.stepped = listOf(craft.id.raw)
+    }
+
+    /**
+     * [absorbed] became part of [keeper]. Its log is merged in if they have the same owner, and
+     * otherwise kept for when it undocks.
+     */
+    fun joined(world: World, keeper: Vessel, absorbed: Vessel) {
+        for (suit in world.vessels) {
+            val log = suit.log ?: continue
+            if (absorbed.id.raw in log.stepped && keeper.id.raw !in log.stepped) log.stepped += keeper.id.raw
+        }
+        val came = absorbed.log ?: return
+        // A keeper that never had a log starts one in the same state.
+        val log = keeper.log ?: startedLike(keeper, came).also { keeper.log = it }
+        fun add(owner: String, other: FlightLog) {
+            if (owner == keeper.owner) log.merge(other)
+            else log.guests[owner]?.merge(other) ?: log.guests.put(owner, other.duplicate().also { it.guests.clear() })
+        }
+        add(absorbed.owner, came)
+        for ((owner, guest) in came.guests) add(owner, guest)
+    }
+
+    /**
+     * [piece] undocked from [vessel] and has its owner back. It takes a copy of the flight so far,
+     * or its own log from before it docked if it's another player's. With no controls it gets none.
+     */
+    fun undocked(world: World, vessel: Vessel, piece: Vessel) {
+        cameOff(world, vessel, piece)
+        val log = vessel.log ?: return
+        if (!world.isDebris(piece)) {
+            fun logOf(owner: String) = (if (owner == vessel.owner) log else log.guests[owner])?.duplicate()?.also { it.guests.clear() }
+            val own = logOf(piece.owner) ?: FlightLog(launchMass = log.launchMass)
+            if (piece.owner != vessel.owner) {
+                // Flown by someone else since it docked, so nothing half done carries over.
+                own.airborne = log.airborne
+                own.resting = false
+                own.lookedAt = -1.0
+                own.airApoapsis = -1.0
+                own.flybyBody = ""
+                own.hoverSince = -1.0
+                own.floatFrom = Double.NaN
+                own.wetAt = -1.0
+                own.stagePending = false
+                own.onRunway = log.onRunway
+            }
+            own.parts = piece.defs.size
+            own.propellant = piece.amountOf(com.rm.apogee.core.part.ResourceType.PROPELLANT)
+            for (owner in world.ownersOf(piece)) if (owner != piece.owner) logOf(owner)?.let { own.guests[owner] = it }
+            piece.log = own
+        }
+        log.guests.keys.retainAll(world.ownersOf(vessel))
+    }
+
+    /** [piece] came off [vessel], so for anyone who stepped out of that it's the same craft. */
+    fun cameOff(world: World, vessel: Vessel, piece: Vessel) {
+        for (suit in world.vessels) {
+            val log = suit.log ?: continue
+            if (vessel.id.raw in log.stepped) log.stepped += piece.id.raw
+        }
+    }
+
+    private fun startedLike(vessel: Vessel, other: FlightLog) = FlightLog(
+        launchMass = vessel.body.mass, parts = vessel.defs.size,
+        propellant = vessel.amountOf(com.rm.apogee.core.part.ResourceType.PROPELLANT),
+        airborne = other.airborne, resting = other.resting,
+    )
+
     private val scratch = Vec3()
     private val scratch2 = Vec3()
 
@@ -201,8 +272,9 @@ class Program(val tree: TechTree = TechTree.stock) {
         if (aloft && !home && (rotors || gas)) award(world, vessel, Feat.ALIEN_SKIES)
     }
 
-    /** Someone on a spacewalk, [suit], climbed aboard [into]. */
+    /** Someone on a spacewalk, [suit], climbed aboard [into]. The craft they came from is no rescue. */
     fun boarded(world: World, suit: Vessel, into: Vessel) {
+        if (suit.log?.stepped?.contains(into.id.raw) == true) return
         if (!suit.touchingGround && !into.touchingGround && !onWater(into)) award(world, suit, Feat.RESCUE)
     }
 
@@ -222,7 +294,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         val wet = onWater(vessel)
         val grounded = down || wet || vessel.dormant
         val working = commandIntact(vessel)
-        val suit = vessel.defs.any { it.id == World.SUIT_PART }
+        val suit = isSuit(vessel)
         val horizontal = vessel.design.orientation == CraftOrientation.HORIZONTAL
 
         // A stage fired since the last look that dropped something.
@@ -242,7 +314,7 @@ class Program(val tree: TechTree = TechTree.stock) {
             if (log.refuelledAway && !home) award(world, vessel, Feat.REFUEL_OFF_WORLD)
             log.airborne = true
             log.resting = false
-            log.relaunch(vessel.body.mass)
+            log.relaunch(vessel.body.mass, fromHome = home)
         }
         if (speed > MOVING) log.resting = false
         // Out walking on another world.
@@ -296,10 +368,10 @@ class Program(val tree: TechTree = TechTree.stock) {
             }
         }
 
-        // Rendezvous: in orbit, close and slow next to another craft.
-        if (!grounded && inOrbit(world, vessel)) {
+        // Rendezvous: in orbit, close and slow next to another craft. Nobody in a suit counts, either way.
+        if (!suit && !grounded && inOrbit(world, vessel)) {
             for (other in world.vessels) {
-                if (other === vessel || other.referenceBodyId != vessel.referenceBodyId || world.isDebris(other)) continue
+                if (other === vessel || other.referenceBodyId != vessel.referenceBodyId || world.isDebris(other) || isSuit(other)) continue
                 if (other.body.position.distanceTo(position) > RENDEZVOUS_RANGE) continue
                 if (scratch2.setTo(other.body.linearVelocity).subInPlace(vessel.body.linearVelocity).length < RENDEZVOUS_SPEED) {
                     award(world, vessel, Feat.RENDEZVOUS)
@@ -490,6 +562,8 @@ class Program(val tree: TechTree = TechTree.stock) {
         val orbit = world.orbitOf(vessel)
         return orbit.isBound && orbit.periapsis > attractor.radius + clearance(attractor)
     }
+
+    private fun isSuit(vessel: Vessel): Boolean = vessel.defs.any { it.id == World.SUIT_PART }
 
     private fun commandIntact(vessel: Vessel): Boolean =
         vessel.defs.indices.any { vessel.defs[it].module<com.rm.apogee.core.part.Command>() != null && !vessel.isBroken(it) }

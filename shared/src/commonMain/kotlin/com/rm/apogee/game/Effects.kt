@@ -1468,8 +1468,8 @@ class Effects(tier: QualityTier) {
     private val smokeLight = FloatArray(3)
     private val rainLight = FloatArray(3)
 
-    /** Triple-buffered, so the renderer can read one while the next is filled. */
-    private val buffers = Array(3) { FloatArray(0) }
+    /** Four, so the renderer can still read an older frame's while the next is filled. */
+    private val buffers = Array(4) { FloatArray(0) }
     private var bufferIndex = 0
 
     /**
@@ -1512,6 +1512,7 @@ class Effects(tier: QualityTier) {
         for (i in 0 until count) {
             p.setTo(px[i], py[i], pz[i])
             bodyRotation.rotate(p, p).subInPlace(cameraPos)
+            bodyRotation.rotate(drift.setTo(vx[i], vy[i], vz[i]), drift)
             val u = age[i] / life[i]
             val size = size0[i] + (size1[i] - size0[i]) * u
             // Short-lived ones come in fast, or a spark would be gone before it was ever bright.
@@ -1569,6 +1570,7 @@ class Effects(tier: QualityTier) {
         }
         // Tornado debris: dark boards, branches and clods, each a thin quad turned and foreshortened
         // as it tumbles, never under TornadoDebris.SEEN long as seen.
+        drift.setZero()
         if (debris != null) for (i in 0 until thrown) {
             p.setTo(debris.x[i], debris.y[i], debris.z[i])
             bodyRotation.rotate(p, p).subInPlace(cameraPos)
@@ -1730,6 +1732,9 @@ class Effects(tier: QualityTier) {
     private val boltB = Vec3()
     private val boltMid = Vec3()
 
+    /** The velocity over the ground of the shape being written, in world axes, m/s. */
+    private val drift = Vec3()
+
     private fun hexagon(v: FloatArray, start: Int, c: Vec3, right: Vec3, up: Vec3, size: Double, r: Float, g: Float, b: Float, a: Float): Int {
         var o = start
         for (k in 0 until 6) {
@@ -1741,6 +1746,7 @@ class Effects(tier: QualityTier) {
             // Facets: each corner a touch lighter or darker.
             val facet = 0.92f + 0.08f * ((k % 3) - 1)
             v[o++] = r * facet; v[o++] = g * facet; v[o++] = b * facet; v[o++] = a
+            v[o++] = drift.x.toFloat(); v[o++] = drift.y.toFloat(); v[o++] = drift.z.toFloat()
         }
         return o
     }
@@ -1757,6 +1763,7 @@ class Effects(tier: QualityTier) {
             v[o++] = (c.y + along.y * s + across.y * t).toFloat()
             v[o++] = (c.z + along.z * s + across.z * t).toFloat()
             v[o++] = r; v[o++] = g; v[o++] = b; v[o++] = a
+            v[o++] = drift.x.toFloat(); v[o++] = drift.y.toFloat(); v[o++] = drift.z.toFloat()
         }
         return o
     }
@@ -1850,7 +1857,7 @@ class Effects(tier: QualityTier) {
         const val BOW_RATE = 8.0
 
         /** Floats per vertex: position and colour. */
-        const val VERTEX_FLOATS = 7
+        const val VERTEX_FLOATS = com.rm.apogee.render.ParticleRenderer.FLOATS
 
         /** An ambient at or above 1 means "glows", drawn at its own colour. */
         const val EMISSIVE = 1.0f

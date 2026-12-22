@@ -66,9 +66,9 @@ class WorldSlots(private val folder: Folder, private val kind: String) {
 
     /** Deletes [slot] and everything kept with it. The first world is emptied but stays. */
     fun delete(slot: Slot) {
-        for (file in listOf(slot.file, "${slot.file}.bak", "${slot.id}-savepoint.json", "${slot.id}-savepoint.json.bak", savePointNote(slot))) {
-            folder.delete(file)
-        }
+        val files = listOf(slot.file, "${slot.id}-savepoint.json", savePointNote(slot))
+        // The dot takes in backups and set-aside copies, and never another world's files.
+        folder.names().filter { name -> files.any { name == it || name.startsWith("$it.") } }.forEach { folder.delete(it) }
         if (slot.id != kind) writeIndex(index().names - slot.id)
     }
 

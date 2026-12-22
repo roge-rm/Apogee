@@ -21,6 +21,8 @@ import com.rm.apogee.core.math.Vec3
 import com.rm.apogee.core.part.MeshSpec
 import com.rm.apogee.core.part.PartCatalog
 import com.rm.apogee.render.FrameBus
+import com.rm.apogee.render.FrameSchedule
+import com.rm.apogee.render.waitMillis
 import com.rm.apogee.render.RenderFrame
 import com.rm.apogee.render.RenderItem
 import com.rm.apogee.render.StackCaps
@@ -228,9 +230,12 @@ class BuilderSession(
         camera.distance = 18.0
         camera.pitch = 0.1
         job = scope.launch(Dispatchers.Default) {
+            val schedule = FrameSchedule()
             while (isActive) {
+                val started = System.nanoTime()
                 publishFrame()
-                delay(PRESENT_INTERVAL_MILLIS)
+                val ended = System.nanoTime()
+                delay(waitMillis(schedule.next(started, ended, frameBus.drawInterval)))
             }
         }
     }
@@ -1217,7 +1222,6 @@ class BuilderSession(
         /** One arrow key press slides the view this far. */
         const val KEY_PAN_PIXELS = 40f
 
-        private const val PRESENT_INTERVAL_MILLIS = 16L
         const val FOV_Y = Math.PI / 180.0 * 55.0
         const val NEAR_PLANE = 0.2
 

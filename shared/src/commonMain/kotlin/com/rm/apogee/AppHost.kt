@@ -119,6 +119,9 @@ interface AppHost {
     /** Whether games can be hosted and joined: not from a web page, which can't open sockets. */
     val networked: Boolean get() = true
 
+    /** Whether everything runs on one thread, as in a browser, where a save holds up the game. */
+    val oneThread: Boolean get() = false
+
     /** Whether the app can close itself. A web page can't. */
     val canQuit: Boolean get() = false
 

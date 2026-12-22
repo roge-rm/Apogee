@@ -559,8 +559,11 @@ object Shaders {
         #version 300 es
         layout(location = 0) in vec3 aPosition;
         layout(location = 1) in vec4 aColor;
+        layout(location = 2) in vec3 aVelocity;
 
         uniform mat4 uViewProjection;
+        uniform vec3 uShift;
+        uniform float uBack;
 
         flat out vec4 vColor;
         out float vDistance;
@@ -568,9 +571,10 @@ object Shaders {
 
         void main() {
             vColor = aColor;
-            vDistance = length(aPosition);
-            vRelative = aPosition;
-            gl_Position = uViewProjection * vec4(aPosition, 1.0);
+            vec3 place = aPosition + uShift - aVelocity * uBack;
+            vDistance = length(place);
+            vRelative = place;
+            gl_Position = uViewProjection * vec4(place, 1.0);
         }
     """.trimIndent()
 

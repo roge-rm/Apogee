@@ -229,6 +229,11 @@ class HudState {
     var canRewind: Boolean by mutableStateOf(false)
     var savePoint: String? by mutableStateOf(null)
     var canRevert: Boolean by mutableStateOf(false)
+    val revertReady: Boolean get() = canRewind && canRevert
+    val loadReady: Boolean get() = canRewind && savePoint != null
+
+    /** Whether it's a tutorial's flight, which can be started over. */
+    var canRestart: Boolean by mutableStateOf(false)
 
     /** The runway approach cue, while coming in to land on it, or null. */
     var approach: com.rm.apogee.core.world.Approach.Cue? by mutableStateOf(null)
@@ -514,6 +519,9 @@ class HudState {
         warp = 1.0
         warpRequested = 1.0
         warpAllowed = false
+        canRewind = false
+        canRevert = false
+        canRestart = false
         warpPickerOpen = false
         exitMenuOpen = false
         stageHold = 0f

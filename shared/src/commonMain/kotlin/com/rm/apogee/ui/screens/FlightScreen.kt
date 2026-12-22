@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.wrapContentSize
@@ -53,6 +54,7 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.layout.layout
@@ -61,6 +63,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.rm.apogee.game.CrashAction
 import com.rm.apogee.game.HudFade
 import com.rm.apogee.game.HudState
 import com.rm.apogee.ui.components.ActionRail
@@ -427,17 +430,15 @@ fun FlightScreen(
         // Gone, so no controls, only what happened to it.
         hud.telemetry.destroyed?.let { report ->
             CrashCard(
-                name = hud.telemetry.craftName,
+                hud = hud,
                 report = report,
-                lost = hud.telemetry.lost,
-                crewLost = hud.crewLost,
+                rewind = rewind,
                 onLeave = onExit,
-                // Opens the craft list at the top.
-                onFlyAnother = if (hud.ownedCraft > 0) ({ hud.craftListOpen = true }) else null,
+                wide = maxWidth >= CRASH_ONE_ROW,
                 // Low, because the wreck is in the middle of the view.
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 16.dp),
+                    .padding(bottom = 8.dp),
             )
             return@BoxWithConstraints
         }
@@ -646,7 +647,31 @@ class RewindActions(
     val onSavePoint: () -> Unit = {},
     val onLoadSavePoint: () -> Unit = {},
     val onRevert: () -> Unit = {},
+    /** Starts the tutorial being flown over. */
+    val onRestart: () -> Unit = {},
 )
+
+/** Asks before going back to the save point ([loading]) or the launch, since everything since is lost. */
+@Composable
+private fun RewindConfirm(hud: HudState, loading: Boolean, keep: String, rewind: RewindActions, onDone: () -> Unit, onKeep: () -> Unit) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onKeep,
+        title = { Text(if (loading) "Load the save point?" else "Revert to the launch?") },
+        text = {
+            Text(
+                (if (loading) "Back to ${hud.savePoint}." else "Back to just before this launch.") +
+                    if (hud.career != null) " Feats since then are lost." else "",
+            )
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                onDone()
+                if (loading) rewind.onLoadSavePoint() else rewind.onRevert()
+            }) { Text(if (loading) "Load" else "Revert") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onKeep) { Text(keep) } },
+    )
+}
 
 /**
  * The X button's menu in your own world: save point, load it, revert to launch, or leave. Going
@@ -657,24 +682,7 @@ private fun ExitMenu(hud: HudState, rewind: RewindActions, onExit: () -> Unit, o
     var confirm by remember { mutableStateOf<String?>(null) }
     val asking = confirm
     if (asking != null) {
-        val loading = asking == "load"
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text(if (loading) "Load the save point?" else "Revert to the launch?") },
-            text = {
-                Text(
-                    (if (loading) "Back to ${hud.savePoint}." else "Back to just before this launch.") +
-                        if (hud.career != null) " Feats since then are lost." else "",
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
-                    confirm = null; onClose()
-                    if (loading) rewind.onLoadSavePoint() else rewind.onRevert()
-                }) { Text(if (loading) "Load" else "Revert") }
-            },
-            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirm = null }) { Text(hud.going.keep) } },
-        )
+        RewindConfirm(hud, asking == "load", hud.going.keep, rewind, onDone = { confirm = null; onClose() }, onKeep = { confirm = null })
         return
     }
     androidx.compose.material3.AlertDialog(
@@ -686,10 +694,10 @@ private fun ExitMenu(hud: HudState, rewind: RewindActions, onExit: () -> Unit, o
                 if (hud.canRewind) MenuRow("Save point", hud.savePoint?.let { "Last at $it" }) {
                     rewind.onSavePoint(); onClose()
                 }
-                if (hud.canRewind) MenuRow("Load save point", enabled = hud.savePoint != null) {
+                if (hud.canRewind) MenuRow("Load save point", enabled = hud.loadReady) {
                     confirm = "load"
                 }
-                if (hud.canRewind) MenuRow("Revert to launch", enabled = hud.canRevert) {
+                if (hud.canRewind) MenuRow("Revert to launch", enabled = hud.revertReady) {
                     confirm = "revert"
                 }
                 if (onAssembly != null) MenuRow("Vehicle assembly", if (hud.hosting) "Removes this vehicle and ends the game for everyone" else "Removes this vehicle from the game") {
@@ -983,39 +991,53 @@ private val PORTRAIT_NAVBALL_SIZE = 100.dp
 /** What happened to a craft that's gone, and where to go from here. */
 @Composable
 private fun CrashCard(
-    name: String,
+    hud: HudState,
     report: String,
-    lost: Int,
+    rewind: RewindActions,
     onLeave: () -> Unit,
-    onFlyAnother: (() -> Unit)?,
-    crewLost: List<String> = emptyList(),
+    /** Room for all the buttons in one row, else they go two to a row. */
+    wide: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val lost = hud.telemetry.lost
+    val crewLost = hud.crewLost
+    var confirm by remember { mutableStateOf<CrashAction?>(null) }
+    confirm?.let { asking ->
+        RewindConfirm(hud, asking == CrashAction.LOAD, "Cancel", rewind, onDone = { confirm = null }, onKeep = { confirm = null })
+    }
+    val actions = CrashAction.of(hud)
+    val rows = actions.chunked(if (wide) actions.size else 2)
+    // With a controller it starts on the first button, after a moment so a press meant for the
+    // craft doesn't land on it.
+    val first = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(hud.padActive) {
+        if (hud.padActive) {
+            kotlinx.coroutines.delay(CRASH_FOCUS_MS)
+            runCatching { first.requestFocus() }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(Dimens.CornerPanel),
         color = ApogeeColors.Surface.alpha(0.88f),
-        modifier = modifier.width(300.dp),
+        modifier = modifier.padding(horizontal = 12.dp).width(if (rows.size > 1 || actions.size < 3) CRASH_NARROW else CRASH_WIDE),
     ) {
-        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                "${name.ifEmpty { "The craft" }} was lost",
+                "${hud.telemetry.craftName.ifEmpty { "The craft" }} was lost",
                 style = MaterialTheme.typography.titleMedium,
                 color = ApogeeColors.Danger,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
-            Spacer(Modifier.height(6.dp))
-            Text(report, style = MaterialTheme.typography.bodyMedium, color = Color.White.alpha(ApogeeAlpha.BODY))
-            if (lost > 0) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    if (lost == 1) "1 part lost" else "$lost parts lost",
-                    style = TelemetryTextStyle,
-                    color = Color.White.alpha(ApogeeAlpha.SECONDARY),
-                )
-            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                report + when (lost) { 0 -> ""; 1 -> " · 1 part lost"; else -> " · $lost parts lost" },
+                style = MaterialTheme.typography.bodyMedium, color = Color.White.alpha(ApogeeAlpha.BODY),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
             // Who went with it.
             if (crewLost.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     crewLost.joinToString(" · ") + if (crewLost.size == 1) " was lost with it" else " were lost with it",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1023,13 +1045,52 @@ private fun CrashCard(
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
             }
-            Spacer(Modifier.height(14.dp))
-            // Stacked full width, so they're the same size.
-            if (onFlyAnother != null) ApogeeButton("Pick another craft", onClick = onFlyAnother)
-            ApogeeButton("Leave", onClick = onLeave)
+            for (row in rows) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (action in row) {
+                        CrashButton(
+                            action.label,
+                            Modifier.weight(1f).then(if (action == actions.first()) Modifier.focusRequester(first) else Modifier),
+                        ) {
+                            when (action) {
+                                CrashAction.REVERT, CrashAction.LOAD -> confirm = action
+                                CrashAction.RESTART -> rewind.onRestart()
+                                // Opens the craft list at the top.
+                                CrashAction.FLY_ANOTHER -> hud.craftListOpen = true
+                                CrashAction.LEAVE -> onLeave()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
+/** [ApogeeButton], but low enough for two rows of them to leave the wreck in view. */
+@Composable
+private fun CrashButton(label: String, modifier: Modifier, onClick: () -> Unit) {
+    androidx.compose.material3.Button(
+        onClick = { com.rm.apogee.audio.Sounds.click(); onClick() },
+        modifier = modifier.heightIn(min = 44.dp).padFocus(RoundedCornerShape(50)),
+        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+            containerColor = ApogeeColors.Accent.alpha(ApogeeAlpha.CONTROL_FILL),
+            contentColor = Color.White,
+        ),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.titleSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+/** The screen width that takes every crash button in one row, and the card's width with one row and with two. */
+private val CRASH_ONE_ROW = 640.dp
+private val CRASH_WIDE = 600.dp
+private val CRASH_NARROW = 440.dp
+
+/** How long the crash card is up before a controller's on it, in ms. */
+private const val CRASH_FOCUS_MS = 700L
 
 /** The worlds' names next to their marks on the map, placed afresh ten times a second. */
 @Composable

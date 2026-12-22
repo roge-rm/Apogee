@@ -49,4 +49,21 @@ class WorldSlotsTest {
         assertEquals("still there, empty", 1, slots.list().size)
         assertFalse(slots.store(first).exists)
     }
+
+    @Test
+    fun `deleting a world takes its set-aside files, and no other world's`() {
+        val folder = folder()
+        val slots = WorldSlots(folder, "solo")
+        fun files(id: String) = listOf(
+            "$id.json", "$id.json.bak", "$id.json.unreadable", "$id.json.unreadable-2", "$id.json.bak.unreadable",
+            "$id.json.kept", "$id-savepoint.json", "$id-savepoint.json.unreadable", "$id-savepoint.json.bak.unreadable",
+            "$id-savepoint.txt",
+        )
+        val ids = listOf("solo", "solo-2", "solo-10")
+        for (id in ids) files(id).forEach { folder.write(it, "x") }
+        slots.delete(slots.find("solo"))
+        assertEquals((files("solo-2") + files("solo-10")).toSet(), folder.names().toSet())
+        slots.delete(slots.find("solo-2"))
+        assertEquals((files("solo-10") + "worlds.json").toSet(), folder.names().toSet())
+    }
 }

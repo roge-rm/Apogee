@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
  * a time.
  */
 @Serializable
-class FlightLog(
+data class FlightLog(
     /** Mass at launch in kg, and part count at the last look. */
     var launchMass: Double = 0.0,
     var parts: Int = 0,
@@ -79,15 +79,39 @@ class FlightLog(
      */
     var deepest: Double = 0.0,
     var seafloor: Boolean = false,
+    /**
+     * For someone in a suit: the craft they stepped out of, by id, and any that has joined it or
+     * come off it since. Empty if not known.
+     */
+    var stepped: List<Long> = emptyList(),
+    /** Logs of other players' craft docked into this one, by owner, for when they undock. */
+    var guests: MutableMap<String, FlightLog> = LinkedHashMap(),
 ) {
-    /** Starts a new flight, forgetting the last. [mass] is its mass now. */
-    fun relaunch(mass: Double) {
+    /** A copy sharing nothing with this one. */
+    fun duplicate(): FlightLog = copy(
+        landedOn = ArrayList(landedOn), hoverSpot = hoverSpot.copy(),
+        guests = guests.mapValuesTo(LinkedHashMap()) { it.value.duplicate() },
+    )
+
+    /** Adds what [other], the log of a craft of the same owner that joined this one, has done. */
+    fun merge(other: FlightLog) {
+        for (body in other.landedOn) if (body !in landedOn) landedOn.add(body)
+        aboveAir = aboveAir || other.aboveAir
+        orbitedHome = orbitedHome || other.orbitedHome
+        peak = maxOf(peak, other.peak)
+    }
+
+    /**
+     * Starts a new flight, forgetting the last. [mass] is its mass now. Off another world it's
+     * still on its way back, so with [fromHome] unset it keeps where it has landed.
+     */
+    fun relaunch(mass: Double, fromHome: Boolean) {
         launchMass = mass
         stagesDropped = 0
         peak = 0.0
         aboveAir = false
         orbitedHome = false
-        landedOn.clear()
+        if (fromHome) landedOn.clear()
         flown = 0.0
         driven = 0.0
         sailed = 0.0
@@ -97,5 +121,6 @@ class FlightLog(
         airThrust = false
         flybyBody = ""
         refuelledAway = false
+        for (guest in guests.values) guest.relaunch(mass, fromHome)
     }
 }

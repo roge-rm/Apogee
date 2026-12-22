@@ -35,6 +35,8 @@ import com.rm.apogee.net.LoopbackTransportPair
 import com.rm.apogee.net.Transport
 import com.rm.apogee.platform.PerfHints
 import com.rm.apogee.render.FrameBus
+import com.rm.apogee.render.FrameSchedule
+import com.rm.apogee.render.waitMillis
 import com.rm.apogee.render.RenderFrame
 import com.rm.apogee.render.PartAnim
 import com.rm.apogee.render.PartModels
@@ -369,7 +371,15 @@ class GameSession private constructor(
 
     private var terrainBuilderSource: com.rm.apogee.render.TerrainSource? = null
 
-    fun attachTerrain(source: com.rm.apogee.render.TerrainSource, quality: QualityTier) {
+    /** Held while the terrain's builders are made or stopped, so a frame can't make more after [stop]. */
+    private val terrainLock = Any()
+    @Volatile private var stopped = false
+
+    fun attachTerrain(source: com.rm.apogee.render.TerrainSource, quality: QualityTier) = synchronized(terrainLock) {
+        if (!stopped) replaceTerrain(source, quality)
+    }
+
+    private fun replaceTerrain(source: com.rm.apogee.render.TerrainSource, quality: QualityTier) {
         terrainBuilderSource = source
         // Called again whenever the GL surface is recreated. The builder already rebuilds the
         // chunks the GPU lost, so keep it; a new one would leave the old workers publishing into
@@ -417,6 +427,7 @@ class GameSession private constructor(
             if (client.connected) launchPendingDesign()
         }
         presentJob = scope.launch(FRAME_THREAD) {
+            val schedule = FrameSchedule()
             while (isActive) {
                 // Out of sight nothing's drawn, so no frames and no ground to build for them. The
                 // server goes on.
@@ -424,10 +435,11 @@ class GameSession private constructor(
                 val started = System.nanoTime()
                 buildFrame(started)
                 refreshScreenAttitude()
-                lastFrameBuildNanos.set(System.nanoTime() - started)
+                val ended = System.nanoTime()
+                lastFrameBuildNanos.set(ended - started)
                 com.rm.apogee.platform.AllocProbe.note("frame-build")
                 perfHints?.reportActualWorkDuration(lastFrameBuildNanos.get())
-                delay(PRESENT_INTERVAL_MILLIS)
+                delay(waitMillis(schedule.next(started, ended, frameBus.drawInterval)))
             }
         }
     }
@@ -447,9 +459,12 @@ class GameSession private constructor(
         client.close()
         transport.close()
         prediction.reset()
-        terrainBuilder?.stop()
-        scatterStreamer?.stop()
-        terrainBuilder = null
+        synchronized(terrainLock) {
+            stopped = true
+            terrainBuilder?.stop()
+            scatterStreamer?.stop()
+            terrainBuilder = null
+        }
         frameBus.clear()
     }
 
@@ -1711,8 +1726,8 @@ class GameSession private constructor(
     }
 
     /**
-     * Builds one render frame from the client's view of the world, at about display pace. The
-     * server sends 20 motion samples a second and the renderer interpolates between the last two.
+     * Builds one render frame from the client's view of the world, as it is at [timestampNanos].
+     * The renderer blends between the last two (see [com.rm.apogee.render.FramePlayback]).
      */
     private fun buildFrame(timestampNanos: Long) {
         requestedQuality?.let { quality ->
@@ -2367,6 +2382,8 @@ class GameSession private constructor(
         // Shadows around the craft, out to three times its size, within reason.
         val shadowReach = (designRadius(focus.design, designCentreOfMass(focus.design)) * 3.0).coerceIn(40.0, 300.0)
 
+        // The game ended while this was being built.
+        if (stopped) return
         frameBus.publish(
             RenderFrame(
                 simTick = client.latestSnapshot?.tick ?: 0L,
@@ -2438,6 +2455,7 @@ class GameSession private constructor(
                     tsunami = tsunamiField,
                     water = waterOf(attractor.id),
                     lamps = nearestLamps(cloudCamera),
+                    lampKeys = shownLampKeys,
                     sky = com.rm.apogee.render.SkyColours.of(attractor.id),
                     sunSize = frameSunSize,
                     sunStrength = frameSunStrength,
@@ -2451,11 +2469,37 @@ class GameSession private constructor(
                 farReach = if (mapMode) maxOf(com.rm.apogee.render.RenderFrame.FAR_REACH, mapCamera.distance * 4.0, cameraPosition.length * 1.5) else com.rm.apogee.render.RenderFrame.FAR_REACH,
                 shadowFocus = if (mapMode) null else focusDrawn.copy(),
                 shadowRadius = shadowReach,
+                blendRun = blendRun(
+                    if (wrecked) -focusId else focusId,
+                    (prediction.replica?.takeIf { prediction.isReady && !warping }?.design ?: focus.design).parts.size,
+                    attractor, warping,
+                ),
             )
         ).let(itemPool::published)
         framesPublished.incrementAndGet()
         lap(12)
     }
+
+    /**
+     * The number of the run of frames this one belongs to, for [RenderFrame.blendRun]. Another
+     * craft, world or camera mode starts a new one, and so does going in or out of warp, or losing
+     * or gaining parts, which moves the middle of the craft the camera follows. The map is drawn as
+     * it's built, since its labels are placed by the newest frame.
+     */
+    private fun blendRun(craft: Long, parts: Int, world: CelestialBody, warping: Boolean): Long {
+        if (mapMode) { runCraft = Long.MIN_VALUE; return 0L }
+        if (craft != runCraft || parts != runParts || world !== runWorld || camera.mode != runCamera || warping != runWarping) {
+            runCraft = craft; runParts = parts; runWorld = world; runCamera = camera.mode; runWarping = warping
+            run = RUNS.incrementAndGet()
+        }
+        return run
+    }
+    private var run = 0L
+    private var runCraft = Long.MIN_VALUE
+    private var runParts = 0
+    private var runWorld: CelestialBody? = null
+    private var runCamera: CameraMode? = null
+    private var runWarping = false
 
     /** The targeted place's name if found, or what the map marks it with if not. */
     private fun placeTargetName(): String? {
@@ -4790,6 +4834,9 @@ class GameSession private constructor(
      */
     private var lamps = DoubleArray(LAMP_FLOATS * 16)
     private var lampCount = 0
+    /** Which part each of [lamps] is, and each of the ones last picked by [nearestLamps]. */
+    private var lampKeys = LongArray(16)
+    private var shownLampKeys = com.rm.apogee.render.WorldView.NO_LAMP_KEYS
     private val scratchBeam = Vec3()
 
     /** Whether a lamp flashing every [period] seconds is in a flash now, each lamp its own beat. */
@@ -4836,6 +4883,7 @@ class GameSession private constructor(
      * first. As many as the renderer takes, fewer on a low tier.
      */
     private fun nearestLamps(camera: Vec3): DoubleArray {
+        shownLampKeys = com.rm.apogee.render.WorldView.NO_LAMP_KEYS
         if (lampCount == 0 || mapMode) return com.rm.apogee.render.WorldView.NO_LAMPS
         val most = if (terrainQuality == QualityTier.LOW) LOW_TIER_LAMPS else com.rm.apogee.render.WorldView.MAX_LAMPS
         // Only the ones that light something: a glow alone costs nothing to draw.
@@ -4847,6 +4895,7 @@ class GameSession private constructor(
         if (order.isEmpty()) return com.rm.apogee.render.WorldView.NO_LAMPS
         val out = DoubleArray(LAMP_FLOATS * order.size)
         for ((i, k) in order.withIndex()) lamps.copyInto(out, LAMP_FLOATS * i, LAMP_FLOATS * k, LAMP_FLOATS * k + LAMP_FLOATS)
+        shownLampKeys = LongArray(order.size) { lampKeys[order[it]] }
         return out
     }
 
@@ -5302,6 +5351,8 @@ class GameSession private constructor(
                     bodyRotation.inverseRotate(world, scratchBeam)
                 } else null
                 if (LAMP_FLOATS * lampCount + LAMP_FLOATS > lamps.size) lamps = lamps.copyOf(lamps.size * 2)
+                if (lampCount >= lampKeys.size) lampKeys = lampKeys.copyOf(lampKeys.size * 2)
+                lampKeys[lampCount] = RenderItem.partKey(vessel.id, identity, 0)
                 val o = LAMP_FLOATS * lampCount
                 lamps[o] = scratchGlow.x
                 lamps[o + 1] = scratchGlow.y
@@ -6008,8 +6059,8 @@ class GameSession private constructor(
         /** The most craft the target picker lists. */
         private const val MAX_TARGET_CHOICES = 12
 
-        /** About 60 Hz. The server streams slower, and the renderer interpolates. */
-        private const val PRESENT_INTERVAL_MILLIS = 16L
+        /** Shared by every session, so no two have a run of the same number. */
+        private val RUNS = AtomicLong(0)
 
         /** How often a hidden session looks to see whether it's back in sight, in ms. */
         private const val HIDDEN_POLL_MILLIS = 250L

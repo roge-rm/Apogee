@@ -79,6 +79,8 @@ class ScatterRenderer {
         daylight: Float = 1f,
         /** The weather fog's colour, dimmed for the time of day. */
         fogColor: FloatArray = world.fogColor,
+        /** Universe time as drawn, for the sway. */
+        time: Double = world.time,
         /** Sets the dust layer's fog uniforms; off without. */
         fog: ((ShaderProgram) -> Unit)? = null,
     ) {
@@ -96,7 +98,7 @@ class ScatterRenderer {
         program.setFloat("uFogDistance", world.fogDistance.toFloat())
         program.setVec3("uFogColor", fogColor[0], fogColor[1], fogColor[2])
         if (fog != null) fog(program) else program.setFloat("uDustFog", 0f)
-        program.setFloat("uTime", (world.time % 10_000.0).toFloat())
+        program.setFloat("uTime", (time % 10_000.0).toFloat())
         shadows?.invoke(program)
         val wind = world.surfaceWind
         // Hand-built meshes, so draw both sides rather than trust the winding.
@@ -169,11 +171,12 @@ class ScatterRenderer {
         world: WorldView,
         focus: Vec3,
         reach: Double,
+        time: Double = world.time,
     ) {
         if (list.isEmpty()) return
         depthProgram.use()
         depthProgram.setMat4("uViewProjection", viewProjection)
-        depthProgram.setFloat("uTime", (world.time % 10_000.0).toFloat())
+        depthProgram.setFloat("uTime", (time % 10_000.0).toFloat())
         val wind = world.surfaceWind
         for (block in list) {
             if (block.offsets.isEmpty()) continue

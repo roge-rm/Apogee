@@ -41,6 +41,7 @@ class ScatterStreamer(
     private var felled: Set<Long> = emptySet()
     @Volatile private var felledRevision = 0
     private var worker: Job? = null
+    private var stopped = false
     private val scratch = Vec3()
 
     /** Picks blocks again around [bodyFixedPosition]. Cheap: building happens on the worker. */
@@ -59,7 +60,11 @@ class ScatterStreamer(
                 built.clear()
             }
         }
-        if (worker == null) worker = scope.launch(Dispatchers.Default) { work() }
+        // A frame still being built as the game ends can get here after [stop].
+        synchronized(lock) {
+            if (stopped) return
+            if (worker == null) worker = scope.launch(Dispatchers.Default) { work() }
+        }
 
         val unit = scratch.setTo(bodyFixedPosition).normalizeInPlace()
         val coords = Vec3()
@@ -82,8 +87,11 @@ class ScatterStreamer(
         }
         // Nearest first.
         keys.sortBy { (_, i, j) -> (i + 0.5 - gx) * (i + 0.5 - gx) + (j + 0.5 - gy) * (j + 0.5 - gy) }
-        synchronized(lock) { wanted = keys }
-        source.publish(draw)
+        synchronized(lock) {
+            if (stopped) return
+            wanted = keys
+            source.publish(draw)
+        }
     }
 
     private suspend fun work() {
@@ -152,11 +160,15 @@ class ScatterStreamer(
         )
     }
 
+    /** Stops it for good. */
     fun stop() {
-        worker?.cancel()
-        worker = null
-        built.clear()
-        source.clear()
+        synchronized(lock) {
+            stopped = true
+            worker?.cancel()
+            worker = null
+            built.clear()
+            source.clear()
+        }
     }
 
     private fun key(face: Int, i: Int, j: Int): Long = (face.toLong() shl 48) or (i.toLong() shl 24) or j.toLong()
