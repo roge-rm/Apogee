@@ -440,6 +440,7 @@ class UniverseSavingTest {
         val panels = listOf<Pair<String, (Boolean) -> Unit>>(
             "flight menu" to { on -> hud.exitMenuOpen = on },
             "program" to { on -> hud.programOpen = on },
+            "logbook" to { on -> hud.logbookOpen = on },
             "craft list" to { on -> hud.craftListOpen = on },
             "warp picker" to { on -> hud.warpPickerOpen = on },
             "light settings" to { on -> hud.lightPickerOpen = on },

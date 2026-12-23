@@ -1313,7 +1313,27 @@ class GameSession private constructor(
     /**
      * The next feat or visit the career credited, or a career refusal, to show once. Null for none.
      */
-    fun nextFeat(): com.rm.apogee.core.world.ServerMessage.Feat? = client.feats.poll()
+    fun nextFeat(): com.rm.apogee.core.world.ServerMessage.Feat? = news.removeFirstOrNull()
+
+    /** The career's news taken in, in order, for [nextFeat] to give out one at a time. */
+    private val news = ArrayDeque<com.rm.apogee.core.world.ServerMessage.Feat>()
+    private val successes = com.rm.apogee.audio.Successes()
+
+    /**
+     * Plays what the player has just earned and the flown craft's safe landings. The logbook's quiet
+     * lines have no sound, and in a [tutorial] only a landing has. Once a frame, on the main thread.
+     */
+    fun hearSuccess(tutorial: Boolean) {
+        val now = System.nanoTime() / 1e9
+        while (true) {
+            val feat = client.feats.poll() ?: break
+            news.addLast(feat)
+            if (!feat.quiet && !tutorial) successes.earned(com.rm.apogee.audio.Success.feat(feat.grade), now)
+        }
+        while (client.safeLandings.poll() != null) successes.earned(com.rm.apogee.audio.Success.LANDING, now)
+        successes.next(now)?.let { com.rm.apogee.audio.Sounds.success(it) }
+    }
+
     fun nextRefusal(): String? = client.refusals.poll()
 
     /**
@@ -1322,6 +1342,10 @@ class GameSession private constructor(
      */
     val career: com.rm.apogee.core.career.CareerState? get() = client.career
     val worldFirsts: List<com.rm.apogee.core.career.WorldFirst> get() = client.firsts
+
+    /** This player's logbook in this world, or null if none is kept, and the places they've found by id. */
+    val logbook: com.rm.apogee.core.career.Logbook? get() = client.logbook
+    val placesFound: Set<String> get() = client.wondersFound
 
     /**
      * Spends insight on a node in this world's career (the host's, when joined). Null if asked for,

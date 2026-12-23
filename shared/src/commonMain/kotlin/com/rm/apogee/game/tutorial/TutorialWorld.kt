@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 /** A world of its own for a tutorial. It's never saved. */
 object TutorialWorld {
     /** An empty world, with the Cape's buildings. */
-    fun fresh(catalog: PartCatalog): World = World.default(catalog).apply { ensureStructures() }
+    fun fresh(catalog: PartCatalog): World = World.default(catalog).apply { keepsLogbooks = false; ensureStructures() }
 
     /**
      * A world with [start]'s craft already in orbit, owned by [owner]. Returns the world and the

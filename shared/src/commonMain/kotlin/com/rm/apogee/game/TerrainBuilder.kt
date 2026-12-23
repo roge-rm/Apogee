@@ -64,12 +64,12 @@ class TerrainBuilder(
 
     private val globeRings: Int
         get() = when (quality) {
-            // At 64 rings a facet was 29 km across, and from just above the chunk ceiling the
-            // ground looked like a quilt of single-colour blocks.
             QualityTier.LOW -> 128
-            QualityTier.MEDIUM -> 192
-            QualityTier.HIGH -> 256
+            QualityTier.MEDIUM, QualityTier.HIGH -> 256
         }
+
+    /** The chunk level the globe is made of. */
+    private val globeLevel = PlanetMesh.levelFor(globeRings)
 
     /** The collider's own resolution, as a chunk level: the finest there is. */
     private fun fullLevel(field: Terrain): Int = TerrainChunk.finestLevel(field.tiles.tilesPerFace)
@@ -98,6 +98,25 @@ class TerrainBuilder(
             QualityTier.MEDIUM -> 1.25
             QualityTier.HIGH -> 1.5
         }
+
+    /** [splitDistance] from orbit, where there are few levels left to draw. */
+    private val orbitSplitDistance: Double
+        get() = when (quality) {
+            QualityTier.LOW -> 1.5
+            QualityTier.MEDIUM -> 2.0
+            QualityTier.HIGH -> 2.5
+        }
+
+    /** How near a chunk splits at this height, in its widths. Set for each selection. */
+    private var fineSplit = splitDistance
+    /** The same for chunks coarser than the globe, which from orbit always split. */
+    private var coarseSplit = splitDistance
+
+    /**
+     * Above this the globe alone draws the ground of a world [radius] metres in radius: by then every
+     * chunk finer than the globe has taken its parent's shape, so they show the same triangles.
+     */
+    private fun ceiling(radius: Double) = TerrainChunk.size(radius, globeLevel) * (orbitSplitDistance + 0.75) * CEILING_MARGIN
 
     // --- state shared with the workers ---------------------------------------
 
@@ -155,6 +174,8 @@ class TerrainBuilder(
     private var flood: TsunamiFlood? = null
     private var lastFlood: TsunamiFlood? = null
     private var lastComplete = false
+    /** Whether the chunks have taken over from the globe in the far pass. */
+    private var farShown = false
     private var lastField: com.rm.apogee.core.terrain.Terrain? = null
     private var lastChanges = -1
     private var lastRange = 0.0
@@ -205,14 +226,23 @@ class TerrainBuilder(
 
         // Reach: past the horizon, which on a sphere is sqrt(2Rh) away.
         val horizon = kotlin.math.sqrt(2.0 * body.radius * altitude.coerceAtLeast(1.0))
-        val range = (horizon * HORIZON_MARGIN).coerceIn(MIN_RANGE_METRES, MAX_RANGE_METRES)
-        chunkRange = if (altitude > CHUNK_CEILING_METRES) 0.0 else range
+        val far = altitude > FAR_PASS_METRES
+        val range = (horizon * HORIZON_MARGIN).coerceIn(MIN_RANGE_METRES, if (far) Double.MAX_VALUE else MAX_RANGE_METRES)
+        val ceiling = ceiling(body.radius)
+        val orbit = minOf(ceiling * 0.1, ORBIT_METRES)
+        val high = GridMorph.smooth(orbit, orbit * 2.0, altitude)
+        fineSplit = splitDistance + (orbitSplitDistance - splitDistance) * high
+        coarseSplit = splitDistance + (ALWAYS_SPLIT - splitDistance) * high
+        chunkRange = if (altitude > ceiling) 0.0 else range
+        source.chunksFar = far
         // Always, behind the chunks. Mountains stand above the flat horizon (a 3 km peak shows 60
         // km past it), and reaching every visible peak with chunks doubled LOW's triangles. The
         // globe shows them, coarser, and chunks take over as they come in range.
         farSurfaceNeeded = true
-        if (altitude > CHUNK_CEILING_METRES) {
+        if (altitude > ceiling) {
             source.publishDrawList(emptyList())
+            lastComplete = false
+            farShown = false
             synchronized(lock) { wanted = emptyList() }
             patchReady = true
             return
@@ -247,6 +277,11 @@ class TerrainBuilder(
         }
         requests.sortBy { it.first }
         synchronized(lock) { wanted = requests.map { it.second } }
+        // In the far pass the globe shares the chunks' depth and would hide the finer ones where
+        // it's higher, so once it's built it draws the ground alone until they're all there.
+        farShown = complete && (!far || farShown || (requests.isEmpty() && nearestWaiting == Double.MAX_VALUE))
+        val held = far && !farShown && source.globe(0)?.radius == body.radius
+        if (held) draw.clear()
         source.publishDrawList(draw)
         drawnBelowNext.clear()
         for (chunk in draw) {
@@ -266,8 +301,8 @@ class TerrainBuilder(
         // Anything no longer stuck is forgotten.
         if (stuckSince.isNotEmpty()) stuckSince.keys.retainAll(stuckSeen)
         stuckSeen.clear()
-        lastComplete = complete && requests.isEmpty()
-        if (!complete) chunkRange = 0.0
+        lastComplete = complete && requests.isEmpty() && !held
+        if (!complete || held) chunkRange = 0.0
         if (complete && nearestWaiting > READY_RADIUS_METRES &&
             (requests.isEmpty() || requests.first().first > READY_RADIUS_METRES)
         ) {
@@ -325,7 +360,7 @@ class TerrainBuilder(
 
         // Hysteresis: split at the split distance, but stay split until a fifth further out, so a
         // camera wobbling across one threshold doesn't make the ground blink between levels.
-        val splitAt = size * splitDistance * (if (key in splitLast) MERGE_HYSTERESIS else 1.0)
+        val splitAt = size * splitFor(key.level) * (if (key in splitLast) MERGE_HYSTERESIS else 1.0)
         // Right round the craft the ground is drawn as finely as the collider holds it on every
         // tier. Coarser mesh over rough ground sits metres off the real surface and buries landed
         // craft.
@@ -407,6 +442,8 @@ class TerrainBuilder(
         return true
     }
 
+    private fun splitFor(level: Int) = if (level < globeLevel) coarseSplit else fineSplit
+
     private fun floodTouches(key: ChunkKey, field: Terrain): Boolean {
         val water = flood ?: return false
         scratch.setTo(centre(key, field)).normalizeInPlace()
@@ -419,8 +456,9 @@ class TerrainBuilder(
         val size = TerrainChunk.size(field.bodyRadius, parent.level)
         val distance = (camera.distanceTo(centre(parent, field)) - size * 0.75).coerceAtLeast(0.0)
         // Fully coarse before the merge threshold; full detail under landed craft (distance 0).
-        val detail = 1.0 - GridMorph.smooth(size * splitDistance * 0.65, size * splitDistance, distance)
-        return DrawEntry(chunk, quadrants, detail.toFloat(), centre(parent, field), size, size * splitDistance)
+        val splitAt = size * splitFor(parent.level)
+        val detail = 1.0 - GridMorph.smooth(splitAt * 0.65, splitAt, distance)
+        return DrawEntry(chunk, quadrants, detail.toFloat(), centre(parent, field), size, splitAt)
     }
 
     /**
@@ -545,15 +583,23 @@ class TerrainBuilder(
 
         const val MIN_RANGE_METRES = 4_000.0
 
-        /** Matched to the near pass's far plane. Past it nothing is drawn. */
+        /** Matched to the near pass's far plane. Past it nothing is drawn in that pass. */
         const val MAX_RANGE_METRES = 250_000.0
 
+        /** Above this the chunks are drawn in the far pass, out to the horizon. */
+        const val FAR_PASS_METRES = 50_000.0
+
         /**
-         * Above this the globe alone draws the ground. By 200 km the chunks under the craft are
-         * level two, with cells as coarse as the globe's facets, so the handover doesn't show. At
-         * 60 km, 2 km cells gave way to 29 km facets in plain sight.
+         * From this height to twice it, or lower on a small world, the split distances go from the
+         * ground's to orbit's.
          */
-        const val CHUNK_CEILING_METRES = 200_000.0
+        const val ORBIT_METRES = 40_000.0
+
+        /** A split distance past any horizon the chunks are drawn to. */
+        const val ALWAYS_SPLIT = 8.0
+
+        /** A little over the exact height, for hills and rounding. */
+        const val CEILING_MARGIN = 1.03
 
         /** Keeps the far flood surface above the ground between its vertices. */
         const val FLOOD_CELL_METRES = 200.0

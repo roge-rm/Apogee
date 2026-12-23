@@ -1,6 +1,7 @@
 package com.rm.apogee.render
 
 import com.rm.apogee.platform.AtomicReference
+import kotlin.concurrent.Volatile
 
 /**
  * The lock-free hand-off for terrain geometry, from the builders to the GL thread.
@@ -40,6 +41,9 @@ class TerrainSource {
 
     private val drawListRef = AtomicReference<List<DrawEntry>>(emptyList())
     private val focusRef = AtomicReference<com.rm.apogee.core.math.Vec3?>(null)
+
+    /** Whether the chunks belong in the far pass: the craft is so high that the near one can't order them. */
+    @Volatile var chunksFar = false
 
     fun follow(position: com.rm.apogee.core.math.Vec3) = focusRef.set(position.copy())
     fun focus(): com.rm.apogee.core.math.Vec3? = focusRef.get()
@@ -137,5 +141,6 @@ class TerrainSource {
         releaseQueue.clear()
         drawListRef.set(emptyList())
         focusRef.set(null)
+        chunksFar = false
     }
 }

@@ -103,6 +103,8 @@ class VesselSave(
     val afloat: Boolean = false,
     /** What it has done this flight, for a career. Null outside one. */
     val log: com.rm.apogee.core.career.FlightLog? = null,
+    /** What it's part way through, for its owner's logbook. */
+    val trip: com.rm.apogee.core.career.TripLog? = null,
     /** How far its hail and tornado debris have been worked out, on its own clock. Null if not yet. */
     val hailCheckedTo: Double? = null,
     /**
@@ -159,6 +161,10 @@ class WorldSave(
     val careers: List<com.rm.apogee.core.career.CareerState> = emptyList(),
     /** Who got where first. */
     val firsts: List<com.rm.apogee.core.career.WorldFirst> = emptyList(),
+    /** Every player's logbook. Null in older saves, and they're filled from what the save has. */
+    val logbooks: List<com.rm.apogee.core.career.Logbook>? = null,
+    /** Where each crew member is on a trip, by crew id. Null in older saves. */
+    val crewTrips: Map<Long, com.rm.apogee.core.career.CrewTrip>? = null,
     /** [World.tick] when saved, so checks every so many ticks keep their rhythm. */
     val tick: Long = 0L,
     /** How far lightning outside any bubble has been worked out. Null if not yet. */

@@ -16,4 +16,10 @@ object Sounds {
         params[0] = 0f
         AudioEngine.event(Recipes.CAUTION, 0, ++seed, 0f, params)
     }
+
+    /** A feat earned or a safe landing. */
+    fun success(what: Success) {
+        params[0] = what.ordinal.toFloat()
+        AudioEngine.event(Recipes.SUCCESS, 0, ++seed, 0f, params)
+    }
 }

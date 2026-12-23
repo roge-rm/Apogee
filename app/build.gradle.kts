@@ -197,6 +197,20 @@ tasks.register<Exec>("soundGallery") {
     )
 }
 
+/** Checks how loud the sea, staging and the success sounds are on a phone: `./gradlew :app:soundTest`. */
+tasks.register<Exec>("soundTest") {
+    group = "verification"
+    description = "Checks the levels of some sounds"
+    val out = layout.buildDirectory.dir("sound-test").get().asFile
+    val cpp = file("src/main/cpp")
+    doFirst { out.mkdirs() }
+    commandLine(
+        "sh", "-c",
+        "g++ -std=c++17 -O2 -ffast-math -o '${out}/sound-test' '${cpp}/tools/sound_test.cpp' '${cpp}/synth/synth.cpp' " +
+            "'${cpp}/synth/music.cpp' && '${out}/sound-test'",
+    )
+}
+
 /** Checks the music's streaming on this machine, with the game's own files: `./gradlew :app:musicTest`. */
 tasks.register<Exec>("musicTest") {
     group = "verification"

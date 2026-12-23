@@ -644,6 +644,60 @@ class GameServerTest {
         assertFalse(bob.career!!.feats.containsKey("rendezvous"))
     }
 
+    /** In free play each player is sent their own logbook, and only its owner is told of a new best. */
+    @Test
+    fun `each player gets their own logbook, and a new best is told quietly to its owner alone`() = runTest {
+        val server = GameServer.default(catalog)
+        val alice = joinClient(server, backgroundScope, "Alice")
+        val bob = joinClient(server, backgroundScope, "Bob")
+        pumpUntil(server, "logbooks to arrive") { alice.logbook != null && bob.logbook != null }
+        assertEquals("install-Alice", alice.logbook!!.owner)
+        assertEquals("install-Bob", bob.logbook!!.owner)
+        val world = server.world
+        val r = world.system.body("terra").radius
+        fun thrown(height: Double) = world.spawnAt(
+            StockCraft.probe(catalog), "terra", com.rm.apogee.core.math.Vec3(r + height, 0.0, 0.0),
+            com.rm.apogee.core.math.Vec3(50.0, 0.0, 0.0), com.rm.apogee.core.math.Quat.identity(),
+        ).also { world.assignOwner(it, "install-Alice") }
+        thrown(300_000.0)
+        pumpUntil(server, "Alice's first best", maxTicks = 1_200) { alice.logbook!!.bests.size >= 2 }
+        assertTrue("nothing told on a first flight", alice.feats.isEmpty())
+        thrown(600_000.0)
+        pumpUntil(server, "Alice's new best to be told", maxTicks = 2_400) { alice.feats.isNotEmpty() }
+        assertTrue(alice.feats.all { it.quiet && it.insight == 0 })
+        assertTrue(bob.feats.isEmpty())
+        assertTrue(bob.logbook!!.bests.isEmpty())
+    }
+
+    /** A probe racing outward beats its own distance many times a second. */
+    @Test
+    fun `a logbook that keeps changing is sent every few seconds, and the last of it always is`() = runTest {
+        val server = GameServer.default(catalog)
+        val alice = joinClient(server, backgroundScope, "Alice")
+        pumpUntil(server, "her logbook") { alice.logbook != null }
+        val world = server.world
+        val craft = world.spawnAt(
+            StockCraft.probe(catalog), "terra", com.rm.apogee.core.math.Vec3(0.0, world.system.body("terra").radius + 300_000.0, 0.0),
+            com.rm.apogee.core.math.Vec3(0.0, 3_000_000.0, 0.0), com.rm.apogee.core.math.Quat.identity(),
+        )
+        world.assignOwner(craft, "install-Alice")
+        val sent = ArrayList<Int>()
+        var made = 0
+        var had = alice.logbook
+        var was = world.logbooks.find("install-Alice")
+        repeat(180) { tick ->
+            server.stepOnce(); repeat(SETTLE_YIELDS) { yield() }
+            if (alice.logbook !== had) { had = alice.logbook; sent += tick }
+            world.logbooks.find("install-Alice").let { if (it !== was) { was = it; made++ } }
+        }
+        // Here each step is one of the rounds the server counts four of a second. A message can arrive a step late.
+        assertTrue("changed $made times, sent at $sent", made > sent.size && sent.size > 1)
+        assertTrue("sent at $sent", sent.zipWithNext().all { (a, b) -> b - a >= 15 })
+        world.destroy(craft.id, World.RESET_REASON)
+        repeat(400) { server.stepOnce(); repeat(SETTLE_YIELDS) { yield() } }
+        assertEquals(world.logbooks.find("install-Alice"), alice.logbook)
+    }
+
     /** A feat earned before its owner joins is told once they have. */
     @Test
     fun `a feat earned while its owner is away is told when they join`() = runTest {

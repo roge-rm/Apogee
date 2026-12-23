@@ -136,6 +136,16 @@ fun PromptSlot(
 /** A feat earned (or a launch refused) across the top, briefly. */
 @Composable
 private fun Banner(banner: HudState.Banner) {
+    if (banner.quiet) {
+        Text(
+            "${banner.title}: ${banner.detail}",
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White.alpha(ApogeeAlpha.BODY),
+            maxLines = 2,
+            modifier = Modifier.clip(RoundedCornerShape(Dimens.CornerPanel)).background(Color.Black.alpha(ApogeeAlpha.SCRIM)).padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+        return
+    }
     val colour = if (banner.good) ApogeeColors.Prograde else ApogeeColors.Danger
     Column(
         Modifier

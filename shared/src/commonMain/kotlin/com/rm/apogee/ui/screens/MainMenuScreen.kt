@@ -121,6 +121,8 @@ fun PlayScreen(
             { onNavigate(AppScreen.BUILDER) },
             contentModifier,
         )
+        // A career has its bests in the Program.
+        if (!career) ApogeeButton("Logbook", { onNavigate(AppScreen.LOGBOOK) }, contentModifier)
         if (career) {
             LaunchTimeRow(chosen, contentModifier) { chosen = it; onLaunchTime(it) }
         }

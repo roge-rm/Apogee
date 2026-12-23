@@ -16,6 +16,7 @@
 
 #include "../synth/music_decoder.h"
 #include "../synth/synth.h"
+#include "measure.h"
 
 using namespace apogee;
 
@@ -56,61 +57,6 @@ struct Shot {
 };
 
 bool raw = false;
-
-/** A direct-form biquad in double, for measuring. */
-struct Biquad {
-    double b0, b1, b2, a1, a2, z1 = 0, z2 = 0;
-    double run(double x) {
-        double y = b0 * x + z1;
-        z1 = b1 * x - a1 * y + z2;
-        z2 = b2 * x - a2 * y;
-        return y;
-    }
-};
-
-/**
- * How loud it sounds rather than its power: ITU-R BS.1770 K-weighting (a lift above about 1.5 kHz,
- * a cut below about 60 Hz) at 48 kHz, in LUFS.
- */
-double loudness(const std::vector<float>& stereo, bool phone = false) {
-    // A phone speaker gives little below about 350 Hz, so a fourth-order high pass there too.
-    auto highPass = [](double freq) {
-        double w = 2.0 * M_PI * freq / 48000.0, alpha = std::sin(w) / (2.0 * 0.7071), c = std::cos(w), a0 = 1 + alpha;
-        return Biquad{(1 + c) / 2 / a0, -(1 + c) / a0, (1 + c) / 2 / a0, -2 * c / a0, (1 - alpha) / a0};
-    };
-    double sum = 0;
-    for (int ch = 0; ch < 2; ++ch) {
-        Biquad shelf{1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585};
-        Biquad high{1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621};
-        Biquad speaker1 = highPass(350), speaker2 = highPass(350);
-        for (size_t i = ch; i < stereo.size(); i += 2) {
-            double x = stereo[i];
-            if (phone) x = speaker2.run(speaker1.run(x));
-            double y = high.run(shelf.run(x));
-            sum += y * y;
-        }
-    }
-    return -0.691 + 10.0 * std::log10(std::max(1e-12, sum / std::max<size_t>(1, stereo.size() / 2)));
-}
-
-/** Where the energy sits: dB in each octave from 63 Hz to 8 kHz, relative to the loudest. */
-std::string octaves(const std::vector<float>& stereo) {
-    const float centres[] = {63, 125, 250, 500, 1000, 2000, 4000, 8000};
-    double energy[8] = {};
-    for (int b = 0; b < 8; ++b) {
-        Svf f;
-        f.set(centres[b], 1.41f, kRate);
-        for (size_t i = 0; i < stereo.size(); i += 2) { f.process(stereo[i]); energy[b] += f.band * f.band; }
-    }
-    double most = *std::max_element(energy, energy + 8);
-    std::string line;
-    char cell[16];
-    for (double e : energy) {
-        std::snprintf(cell, sizeof cell, "%5.0f", 10.0 * std::log10(std::max(1e-12, e / most)));
-        line += cell;
-    }
-    return line;
-}
 
 /** Prints how loud [out] is, and writes it. */
 void measure(const std::string& dir, const std::string& name, const std::vector<float>& out) {
@@ -161,24 +107,36 @@ void render(const std::string& dir, const std::string& name, float seconds, std:
     measure(dir, name, out);
 }
 
-/** A whole piece of music at the default volumes, past its fade in. */
-void renderMusic(const std::string& dir, const std::string& musicDir, const std::string& piece) {
+/**
+ * A whole piece of music at the default volumes, past its fade in, or its first [seconds] with a
+ * success sound of [kind] over it at [shotAt] seconds.
+ */
+void renderMusic(const std::string& dir, const std::string& musicDir, const std::string& piece, float seconds = 0,
+                 float shotAt = 0, float kind = 0) {
     std::ifstream in(musicDir + "/" + piece + ".ogg", std::ios::binary);
     const std::vector<uint8_t> file{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
     MusicDecoder decoder;
     if (!decoder.open(file.data(), static_cast<int>(file.size()))) { std::printf("no music %s\n", piece.c_str()); return; }
-    Synth synth(kRate, 1);
+    Synth synth(kRate, 4);
     const float gains[bus::COUNT] = {0.8f, 0.64f, 0.8f, 0.48f, 0.48f};
     synth.setBusGains(gains);
     synth.limiting = !raw;
     synth.music.play(1, 1, 0);
-    std::vector<float> out(static_cast<size_t>(decoder.length()) * 2), chunk(kMusicChunk * 2);
-    for (int64_t at = 0; at < decoder.length(); at += kBlock) {
+    if (seconds > 0) synth.setRoom(0.45f);  // as out in space
+    const int64_t length = seconds > 0 ? static_cast<int64_t>(seconds * kRate) : decoder.length();
+    std::vector<float> out(static_cast<size_t>(length) * 2), chunk(kMusicChunk * 2);
+    for (int64_t at = 0; at < length; at += kBlock) {
+        if (seconds > 0 && at == static_cast<int64_t>(shotAt * kRate) / kBlock * kBlock) {
+            Event e;
+            e.recipe = recipe::SUCCESS;
+            e.p[0] = kind;
+            synth.pushEvent(e);
+        }
         MusicRequest r;
         while (synth.music.next(r)) synth.music.supply(chunk.data(), decoder.read(r.position, chunk.data(), r.frames));
-        synth.render(out.data() + at * 2, static_cast<int>(std::min<int64_t>(kBlock, decoder.length() - at)));
+        synth.render(out.data() + at * 2, static_cast<int>(std::min<int64_t>(kBlock, length - at)));
     }
-    measure(dir, "music-" + piece, out);
+    measure(dir, seconds > 0 ? "success-in-music" : "music-" + piece, out);
 }
 
 float ramp(float t) { return t < 0.5f ? t * 2 : (1 - t) * 2; }
@@ -192,6 +150,7 @@ int main(int argc, char** argv) {
     // The default volumes: everything 80%, craft 100%, music 60%.
     if (!musicDir.empty()) {
         for (const char* piece : {"orbit", "far", "menu"}) renderMusic(dir, musicDir, piece);
+        renderMusic(dir, musicDir, "orbit", 40, 25, 1);
         const float defaults = 0.8f;
         // A rocket seen from 25 m, then two through the hull in vacuum, as SoundScene places them.
         render(dir, "mix-rocket-full", 5, {{recipe::ROCKET, 0, [](float, float* p) { p[0] = 1; p[1] = 0.8f; p[2] = 1; p[3] = 0.62f; p[5] = 0.73f; }}}, {}, 0.12f, defaults);
@@ -227,6 +186,7 @@ int main(int argc, char** argv) {
     render(dir, "level-surf", 16, {{recipe::SURF, 0, [](float, float* p) { p[0] = 1.0f; }}});
     render(dir, "level-sea-calm", 20, {{recipe::SEA, 0, [](float, float* p) { p[0] = 0.4f; p[1] = 0.1f; }}});
     render(dir, "level-sea-rough", 20, {{recipe::SEA, 0, [](float, float* p) { p[0] = 1.0f; p[1] = 0.8f; }}});
+    render(dir, "level-sea-rising", 20, {{recipe::SEA, 0, [](float, float* p) { p[0] = 1.0f; p[1] = 1.0f; p[2] = 0.5f; }}});
     render(dir, "level-sea-storm", 20, {{recipe::SEA, 0, [](float, float* p) { p[0] = 1.0f; p[1] = 1.0f; p[2] = 1.0f; }}});
     render(dir, "level-complex-day", 30, {{recipe::COMPLEX, 0, [](float, float* p) { p[0] = 1.0f; }}});
     render(dir, "level-complex-night", 30, {{recipe::COMPLEX, 0, [](float, float* p) { p[0] = 1.0f; p[1] = 1.0f; }}});
@@ -315,6 +275,11 @@ int main(int argc, char** argv) {
     render(dir, "chute", 3, {}, {{0.1f, recipe::CHUTE, {1.0f}}});
     render(dir, "clunk", 2, {}, {{0.1f, recipe::CLUNK, {1.0f}}, {0.9f, recipe::CLUNK, {0.4f}}});
     render(dir, "click", 1, {}, {{0.1f, recipe::CLICK, {0.0f}}, {0.5f, recipe::CLICK, {1.0f}}});
+    render(dir, "success-landing", 3, {}, {{0.1f, recipe::SUCCESS, {0.0f}}});
+    render(dir, "success-feat-bronze", 3, {}, {{0.1f, recipe::SUCCESS, {1.0f}}});
+    render(dir, "success-feat-silver", 3, {}, {{0.1f, recipe::SUCCESS, {2.0f}}});
+    render(dir, "success-feat-gold", 3, {}, {{0.1f, recipe::SUCCESS, {3.0f}}});
+    render(dir, "stage-hull", 3, {}, {{0.1f, recipe::STAGE, {1.0f}, flag::HULL}}, 0.45f);
     render(dir, "caution", 1, {}, {{0.1f, recipe::CAUTION, {0.0f}}});
     return 0;
 }

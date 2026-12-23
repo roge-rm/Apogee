@@ -84,6 +84,9 @@ class ApogeeApp(private val host: AppHost) {
     /** The feat pinned in the chosen career, for the same screens. */
     private var careerGoal by mutableStateOf<com.rm.apogee.core.career.Feat?>(null)
     private var worldFirsts by mutableStateOf(emptyList<com.rm.apogee.core.career.WorldFirst>())
+    /** The player's logbook in the chosen world and the places they've found there, for the same screens. */
+    private var logbook by mutableStateOf<com.rm.apogee.core.career.Logbook?>(null)
+    private var placesFound by mutableStateOf(emptySet<String>())
 
     /**
      * The single-player world, held across flights. Null until something needs it, loaded once
@@ -501,9 +504,11 @@ class ApogeeApp(private val host: AppHost) {
                             },
                             pinned = careerGoal,
                             onPin = { feat -> pin(currentSlot.id, feat); careerGoal = pinnedIn(currentSlot.id, state) },
+                            logbook = logbook,
                             onClose = ::goBack,
                         )
                     }
+                    AppScreen.LOGBOOK -> logbook?.let { com.rm.apogee.ui.screens.LogbookScreen(it, placesFound, onClose = ::goBack) }
                     AppScreen.RESUME_FLIGHT -> com.rm.apogee.ui.screens.ResumeFlightScreen(
                         craft = resumeCraft,
                         onFly = { id ->
@@ -845,6 +850,7 @@ class ApogeeApp(private val host: AppHost) {
         if (target == AppScreen.RESUME_FLIGHT) refreshResumeCraft()
         if (target == AppScreen.CREW) refreshCrew()
         if (target == AppScreen.PLAY || target == AppScreen.PROGRAM) refreshProgram()
+        if (target == AppScreen.PROGRAM || target == AppScreen.LOGBOOK) refreshLogbook()
         if (target == AppScreen.PLAY || target == AppScreen.WORLDS) refreshWorlds()
 
         // Discovery holds a multicast lock and a socket, so it only runs while the browser is up.
@@ -878,7 +884,7 @@ class ApogeeApp(private val host: AppHost) {
     /** Whether [target] needs a universe that can't be played. Says why, and drops what was to be flown. */
     private fun refuses(target: AppScreen): Boolean {
         when (target) {
-            AppScreen.RESUME_FLIGHT, AppScreen.CREW, AppScreen.PROGRAM -> openSoloWorld()
+            AppScreen.RESUME_FLIGHT, AppScreen.CREW, AppScreen.PROGRAM, AppScreen.LOGBOOK -> openSoloWorld()
             // Straight from a flight the craft is already off the world, so let it in: the launch asks again.
             AppScreen.BUILDER -> if (tutorialBuild || session != null) return false else openSoloWorld()
             AppScreen.FLIGHT -> if (pendingMode is SessionMode.Solo || pendingMode is SessionMode.Host) openSoloWorld() else return false
@@ -2059,6 +2065,13 @@ class ApogeeApp(private val host: AppHost) {
         if (!career && appScreen in quickMenus) refreshQuickLaunch()
     }
 
+    /** The player's logbook in the open world. */
+    private fun refreshLogbook() {
+        val world = openSoloWorld()
+        logbook = world.logbooks.of(settings.clientId)
+        placesFound = world.wondersFoundBy(settings.clientId)
+    }
+
     /** The player's career in the open world, for the Play and Program screens. */
     private fun refreshProgram() {
         val program = if (careerMode) openSoloWorld().program else null
@@ -2525,9 +2538,14 @@ class ApogeeApp(private val host: AppHost) {
                     }
                     if (readoutsDue) hudState.landing = current.landingReadout
                     if (hudState.mapPlannable != current.mapPlannable) hudState.mapPlannable = current.mapPlannable
+                    current.hearSuccess(tutorial = tutorialRun != null)
                     // The career's news, one at a time, each for a few seconds.
                     if (hudState.banner == null) {
                         current.nextFeat()?.let { feat ->
+                            if (feat.quiet) {
+                                hudState.banner = HudState.Banner(feat.title, feat.grade, good = true, id = System.nanoTime(), quiet = true)
+                                return@let
+                            }
                             val detail = listOf(feat.grade.uppercase(), if (feat.insight > 0) "+${feat.insight} insight" else "").filter { it.isNotEmpty() }.joinToString(" · ")
                             hudState.banner = HudState.Banner(feat.title.uppercase(), detail, good = true, id = System.nanoTime())
                         } ?: current.nextRefusal()?.let { reason ->
@@ -2561,6 +2579,8 @@ class ApogeeApp(private val host: AppHost) {
                         }
                     }
                     current.worldFirsts.let { if (it != hudState.worldFirsts) hudState.worldFirsts = it }
+                    current.logbook.let { if (it !== hudState.logbook) hudState.logbook = it }
+                    current.placesFound.let { if (it !== hudState.placesFound) hudState.placesFound = it }
                     hudState.hasWheels = current.controlledHasWheels
                     hudState.hasRcs = current.controlledHasRcs
                     hudState.hasFoldouts = current.controlledHasFoldouts

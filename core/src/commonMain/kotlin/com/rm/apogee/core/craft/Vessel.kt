@@ -925,6 +925,12 @@ class Vessel(
     /** What it has done since it last left the ground, for a career's feats. Null outside a career. */
     var log: com.rm.apogee.core.career.FlightLog? = null
 
+    /** What it's part way through, for its owner's logbook. Null until first looked at. */
+    var trip: com.rm.apogee.core.career.TripLog? = null
+
+    /** How its landing is going, for [com.rm.apogee.core.world.WorldEvent.SafeLanding]. Not saved. */
+    var landing: com.rm.apogee.core.world.LandingWatch? = null
+
     /** World time when [signal] was last worked out, or NaN for never. */
     var signalAt: Double = Double.NaN
 
@@ -1564,6 +1570,8 @@ class Vessel(
         if (!rightingStart.isNaN()) rightingStart += shift
         if (!signalAt.isNaN()) signalAt += shift
         if (stunnedUntil > 0.0) stunnedUntil += shift
+        trip?.retime(shift)
+        landing?.retime(shift)
         for (i in plannedBurns.indices) plannedBurns[i] = plannedBurns[i].copy(time = plannedBurns[i].time + shift)
     }
 

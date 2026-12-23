@@ -278,7 +278,13 @@ fun FlightScreen(
         val career = hud.career
         if (hud.programOpen && career != null) {
             com.rm.apogee.ui.BackHandler { hud.programOpen = false }
-            ProgramScreen(career, hud.worldFirsts, me, onUnlock, pinned = hud.goal, onPin = onPin, onClose = { hud.programOpen = false })
+            ProgramScreen(career, hud.worldFirsts, me, onUnlock, pinned = hud.goal, onPin = onPin, logbook = hud.logbook, onClose = { hud.programOpen = false })
+            return@BoxWithConstraints
+        }
+        val logbook = hud.logbook
+        if (hud.logbookOpen && logbook != null) {
+            com.rm.apogee.ui.BackHandler { hud.logbookOpen = false }
+            LogbookScreen(logbook, hud.placesFound, onClose = { hud.logbookOpen = false })
             return@BoxWithConstraints
         }
         if (hud.connecting || !hud.surfaceReady) {
@@ -809,6 +815,8 @@ private fun ExitMenu(hud: HudState, rewind: RewindActions, onExit: () -> Unit, o
                 if (onAssembly != null) MenuRow("Vehicle assembly", if (hud.hosting) "Removes this vehicle and ends the game for everyone" else "Removes this vehicle from the game") {
                     onClose(); onAssembly()
                 }
+                // A career has its bests in the Program.
+                if (hud.logbook != null && hud.career == null) MenuRow("Logbook") { onClose(); hud.logbookOpen = true }
                 MenuRow("Settings") { onClose(); onSettings() }
                 MenuRow("Leave", if (hud.hosting) "Ends the game for everyone" else null) { onClose(); onExit() }
             }

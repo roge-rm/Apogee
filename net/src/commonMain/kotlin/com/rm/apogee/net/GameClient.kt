@@ -215,6 +215,10 @@ class GameClient(
     @Volatile var firsts: List<com.rm.apogee.core.career.WorldFirst> = emptyList()
         private set
 
+    /** This player's logbook, or null if the server keeps none. */
+    @Volatile var logbook: com.rm.apogee.core.career.Logbook? = null
+        private set
+
     /** The sea's named places this player has found, in a career or in free play. */
     @Volatile var wondersFound: Set<String> = emptySet()
         private set
@@ -226,6 +230,9 @@ class GameClient(
     /** Feats just earned, and career refusals, for the HUD to show once each. */
     val feats: com.rm.apogee.core.ConcurrentQueue<ServerMessage.Feat> = com.rm.apogee.core.ConcurrentQueue()
     val refusals: com.rm.apogee.core.ConcurrentQueue<String> = com.rm.apogee.core.ConcurrentQueue()
+
+    /** Safe landings of the craft being flown, to be heard once each, by vessel id. */
+    val safeLandings: com.rm.apogee.core.ConcurrentQueue<Long> = com.rm.apogee.core.ConcurrentQueue()
 
     /** Bodies surveyed for ore and water, so their richness is on the map. */
     @Volatile var surveyed: Set<String> = emptySet()
@@ -425,7 +432,9 @@ class GameClient(
                 firsts = message.firsts
             }
             is ServerMessage.WondersFound -> wondersFound = message.ids.toSet()
+            is ServerMessage.Logbook -> logbook = message.book
             is ServerMessage.Feat -> feats.add(message)
+            is ServerMessage.SafeLanding -> safeLandings.add(message.vessel)
             is ServerMessage.CareerRefused -> refusals.add(message.reason)
 
             is ServerMessage.BaseStatus -> {

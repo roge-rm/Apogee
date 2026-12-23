@@ -48,6 +48,7 @@ constexpr int IGNITION = 59;   // p0 size
 constexpr int CHUTE = 60;      // p0 size
 constexpr int CLUNK = 61;      // p0 size
 constexpr int SLAP = 62;       // p0 energy
+constexpr int SUCCESS = 63;    // p0 0 a safe landing, 1 a feat, 2 silver, 3 gold
 }  // namespace recipe
 
 /** Surfaces an impact can be on, for its character. */
@@ -78,7 +79,7 @@ inline int busOf(int r) {
             return bus::ENVIRONMENT;
         case recipe::IMPACT: case recipe::CRUNCH: case recipe::TEAR: case recipe::EXPLOSION: case recipe::SPLASH: case recipe::SLAP:
             return bus::IMPACTS;
-        case recipe::CLICK: case recipe::CAUTION:
+        case recipe::CLICK: case recipe::CAUTION: case recipe::SUCCESS:
             return bus::UI;
         default:
             return bus::VEHICLE;

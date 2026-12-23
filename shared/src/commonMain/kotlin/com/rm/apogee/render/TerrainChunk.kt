@@ -2,6 +2,7 @@ package com.rm.apogee.render
 
 import com.rm.apogee.core.math.Vec3
 import com.rm.apogee.core.terrain.CubeSphere
+import com.rm.apogee.core.terrain.SurfaceMaterial
 import com.rm.apogee.core.terrain.Terrain
 import com.rm.apogee.core.math.Math
 import kotlin.concurrent.Volatile
@@ -65,6 +66,8 @@ class ChunkData(
     var minimumHeight: Double = Double.NEGATIVE_INFINITY,
     /** Ground and datum-water positions, including every morph and skirt. Unknown bounds stay visible. */
     var waterRadius: Double = Double.POSITIVE_INFINITY,
+    /** Whether a [CoarseCoast] drew its shore. */
+    val coarseCoast: Boolean = false,
 )
 
 /** Dry even at the flood grid's maximum level, with room for the shader's float rounding. */
@@ -81,9 +84,17 @@ object TerrainChunk {
 
     /**
      * Depth code: the wet attribute is 0 on land, 1 + depth/1000 on the seabed (depth up to this
-     * many metres), and 4 more on a skirt.
+     * many metres), and 4 more on a skirt. A [CoarseCoast] adds [LAND_FACETS] times which of the
+     * vertex's triangles are land.
      */
     const val MAX_DEPTH_CODE = 999.0
+    const val LAND_FACETS = 8f
+
+    /** Cells at least this wide, in metres, are only seen from far off: they get a [CoarseCoast] and no specks. */
+    const val COARSE_CELL_METRES = 1_500.0
+
+    /** Water deeper than this, in metres, hides its bed. */
+    private const val BED_SHOWS_METRES = 60.0
 
     /** Position(3), normal(3), colour(3), wet(1). */
     const val STRIDE_FLOATS = 10
@@ -167,7 +178,7 @@ object TerrainChunk {
         val chunk = geometry(terrain, key)
         val parent = key.parent ?: return chunk
         val coarse = geometry(terrain, parent)
-        chunk.coarseVertices = parentSurface(chunk, coarse, terrain.bodyRadius)
+        chunk.coarseVertices = parentSurface(chunk, coarse, terrain.bodyRadius, terrain.world)
         val target = chunk.coarseVertices!!
         for (v in 0 until VERTEX_COUNT) {
             val o = v * COARSE_STRIDE
@@ -188,7 +199,7 @@ object TerrainChunk {
         return chunk
     }
 
-    private fun geometry(terrain: Terrain, key: ChunkKey): ChunkData {
+    internal fun geometry(terrain: Terrain, key: ChunkKey): ChunkData {
         val radius = terrain.bodyRadius
         val n = 1 shl key.level
         val bordered = SIDE + 2
@@ -211,9 +222,12 @@ object TerrainChunk {
             heights[index] = terrain.elevation(direction)
         }
 
+        val sea = terrain.hasOcean
+        val coarse = size(radius, key.level) / CELLS >= COARSE_CELL_METRES
+        val coast = if (coarse && sea) CoarseCoast(terrain, key, dx, dy, dz, heights, bordered) else null
+
         // The chunk's origin is its middle sample, so vertex coordinates stay small for floats.
         val mid = (SIDE / 2 + 1) * bordered + (SIDE / 2 + 1)
-        val sea = terrain.hasOcean
         // The seabed at its real depth. The shader lifts it to the water far off. See
         // [Shaders.TERRAIN_VERTEX].
         val centreRadius = radius + if (sea) kotlin.math.max(heights[mid], -MAX_DEPTH_CODE) else heights[mid]
@@ -226,16 +240,59 @@ object TerrainChunk {
         // No deeper than the shader can lift back up to the water.
         fun surface(index: Int): Double = radius + if (sea) kotlin.math.max(heights[index], -MAX_DEPTH_CODE) else heights[index]
 
+        // Slope from the true ground, as the collider's tiles measure it. Not for the border.
+        fun slopeAt(index: Int): Double {
+            val right = index + 1; val left = index - 1
+            val up = index + bordered; val down = index - bordered
+            val tx = dx[right] * (radius + heights[right]) - dx[left] * (radius + heights[left])
+            val ty = dy[right] * (radius + heights[right]) - dy[left] * (radius + heights[left])
+            val tz = dz[right] * (radius + heights[right]) - dz[left] * (radius + heights[left])
+            val ux = dx[up] * (radius + heights[up]) - dx[down] * (radius + heights[down])
+            val uy = dy[up] * (radius + heights[up]) - dy[down] * (radius + heights[down])
+            val uz = dz[up] * (radius + heights[up]) - dz[down] * (radius + heights[down])
+            val cx = ty * uz - tz * uy
+            val cy = tz * ux - tx * uz
+            val cz = tx * uy - ty * ux
+            val cl = kotlin.math.sqrt(cx * cx + cy * cy + cz * cz)
+            val cosine = if (cl > 0.0) (cx * dx[index] + cy * dy[index] + cz * dz[index]) / cl else 1.0
+            return (1.0 - kotlin.math.abs(cosine)).coerceIn(0.0, 1.0)
+        }
+
+        // Every point's ground first where the cells are coarse, so a point can go by its neighbours'.
+        val grounds = if (coarse) Array(count) { index ->
+            direction.setTo(dx[index], dy[index], dz[index])
+            val inner = index % bordered in 1..SIDE && index / bordered in 1..SIDE
+            // The bed under deep water never shows.
+            if (sea && heights[index] < -BED_SHOWS_METRES) SurfaceMaterial.OOZE
+            else terrain.groundMaterial(direction, heights[index], if (inner) slopeAt(index) else 0.0)
+        } else null
+        val votes = IntArray(SurfaceMaterial.entries.size)
+        /** The commonest ground at and round a point, its own counting twice, or a single patch smaller than a cell is a speck. */
+        fun common(index: Int): SurfaceMaterial {
+            votes.fill(0)
+            val land = coast == null || coast.moved(index) || heights[index] >= 0.0
+            var best = grounds!![index]
+            if (coast?.moved(index) != true) votes[best.ordinal] = 2
+            for (n in 0 until 6) {
+                val w = index + CoarseCoast.STEP_Q[n] * bordered + CoarseCoast.STEP_P[n]
+                if (coast != null && (heights[w] >= 0.0) != land) continue
+                val other = grounds[w]
+                if (++votes[other.ordinal] > votes[best.ordinal]) best = other
+            }
+            return best
+        }
+
         for (q in 0 until SIDE) for (p in 0 until SIDE) {
             val index = (q + 1) * bordered + (p + 1)
-            val r = surface(index)
+            val wet = coast?.wet(index) ?: (sea && heights[index] < 0.0)
+            val r = if (coast != null && wet) radius - coast.depth[index] else surface(index)
             val base = (q * SIDE + p) * STRIDE_FLOATS
             val x = dx[index] * r - centre.x
             val y = dy[index] * r - centre.y
             val z = dz[index] * r - centre.z
             vertices[base] = x.toFloat(); vertices[base + 1] = y.toFloat(); vertices[base + 2] = z.toFloat()
             bound = maxOf(bound, x * x + y * y + z * z)
-            val water = if (sea && heights[index] < 0.0) radius else r
+            val water = if (wet) radius else r
             val wx = dx[index] * water - centre.x; val wy = dy[index] * water - centre.y; val wz = dz[index] * water - centre.z
             waterBound = maxOf(waterBound, wx * wx + wy * wy + wz * wz)
 
@@ -257,27 +314,24 @@ object TerrainChunk {
             vertices[base + 3] = nx.toFloat(); vertices[base + 4] = ny.toFloat(); vertices[base + 5] = nz.toFloat()
 
             val height = heights[index]
-            // Slope from the true ground, as the collider's tiles measure it.
-            val tx = dx[right] * (radius + heights[right]) - dx[left] * (radius + heights[left])
-            val ty = dy[right] * (radius + heights[right]) - dy[left] * (radius + heights[left])
-            val tz = dz[right] * (radius + heights[right]) - dz[left] * (radius + heights[left])
-            val ux = dx[up] * (radius + heights[up]) - dx[down] * (radius + heights[down])
-            val uy = dy[up] * (radius + heights[up]) - dy[down] * (radius + heights[down])
-            val uz = dz[up] * (radius + heights[up]) - dz[down] * (radius + heights[down])
-            val cx = ty * uz - tz * uy
-            val cy = tz * ux - tx * uz
-            val cz = tx * uy - ty * ux
-            val cl = kotlin.math.sqrt(cx * cx + cy * cy + cz * cz)
-            val cosine = if (cl > 0.0) (cx * dx[index] + cy * dy[index] + cz * dz[index]) / cl else 1.0
-            val slope = (1.0 - kotlin.math.abs(cosine)).coerceIn(0.0, 1.0)
-            direction.setTo(dx[index], dy[index], dz[index])
             // The land's own colour, sea floor included. Paving is drawn over it (see Paving).
-            val material = terrain.groundMaterial(direction, height, slope)
+            val from = coast?.ground?.get(index) ?: index
+            val material = if (coarse) common(index) else {
+                direction.setTo(dx[index], dy[index], dz[index])
+                terrain.groundMaterial(direction, height, slopeAt(index))
+            }
             // Keyed on the global grid position, so shared vertices get the same jitter.
             val jitterKey = jitterKeyFor(key, p, q)
-            TerrainPalette.colour(material, height, jitterKey, vertices, base + 6, terrain.world)
+            TerrainPalette.colour(material, heights[from], jitterKey, vertices, base + 6, terrain.world)
+            val landFacets = if (coast != null && wet) coast.landFacets(index, p, q) else 0
+            // A shore point with no land to colour takes the bed's colour instead.
+            if (coast?.moved(index) == true && landFacets == 0) TerrainPalette.shoreBed(terrain.world).copyInto(vertices, base + 6)
             // Under the sea, the bed's depth, so the shader can lift it to the water past the waves.
-            vertices[base + 9] = if (sea && height < 0.0) (1.0 + kotlin.math.min(-height, MAX_DEPTH_CODE) / 1_000.0).toFloat() else 0f
+            vertices[base + 9] = when {
+                !wet -> 0f
+                coast != null -> (1.0 + coast.depth[index] / 1_000.0).toFloat() + LAND_FACETS * landFacets
+                else -> (1.0 + kotlin.math.min(-height, MAX_DEPTH_CODE) / 1_000.0).toFloat()
+            }
         }
 
         // Skirts: each edge vertex dropped a few cells straight down, keeping normal and colour.
@@ -305,7 +359,7 @@ object TerrainChunk {
 
         return ChunkData(key, vertices, centre, kotlin.math.sqrt(bound) + drop,
             minimumHeight = heightLowerBound(centre, vertices, STRIDE_FLOATS, radius),
-            waterRadius = kotlin.math.sqrt(maxOf(bound, waterBound)) + drop)
+            waterRadius = kotlin.math.sqrt(maxOf(bound, waterBound)) + drop, coarseCoast = coast != null)
     }
 
     /** A supporting plane bounds triangle interiors too, including during the parent morph. */
@@ -320,7 +374,7 @@ object TerrainChunk {
     }
 
     /** Subdivide the parent's planes, including the far sea, without adding any relief yet. */
-    internal fun parentSurface(chunk: ChunkData, parent: ChunkData, radius: Double): FloatArray {
+    internal fun parentSurface(chunk: ChunkData, parent: ChunkData, radius: Double, world: String = "terra"): FloatArray {
         val source = parent.vertices!!
         val water = FloatArray(SIDE * SIDE * 3)
         for (v in 0 until SIDE * SIDE) {
@@ -331,6 +385,9 @@ object TerrainChunk {
             water[v * 3 + 1] = (y * scale - chunk.centre.y).toFloat()
             water[v * 3 + 2] = (z * scale - chunk.centre.z).toFloat()
         }
+        // On a coarse coast the parent's triangles say whether they're sea too.
+        val coast = parent.coarseCoast
+        val codes = FloatArray(SIDE * SIDE) { source[it * STRIDE_FLOATS + 9] % LAND_FACETS }
         val out = FloatArray(VERTEX_COUNT * COARSE_STRIDE)
         val sampled = FloatArray(STRIDE_FLOATS)
         for (q in 0 until SIDE) for (p in 0 until SIDE) {
@@ -342,6 +399,7 @@ object TerrainChunk {
             out[o] += (parent.centre.x - chunk.centre.x).toFloat()
             out[o + 1] += (parent.centre.y - chunk.centre.y).toFloat()
             out[o + 2] += (parent.centre.z - chunk.centre.z).toFloat()
+            GridMorph.sample(codes, SIDE, 1, x, y, out, o + 9)
             GridMorph.sample(water, SIDE, 3, x, y, out, o + 10)
             // This vertex provokes a lower triangle as its C corner, or an upper one as B.
             // Keep both parent face colours so subdividing doesn't change the flat shading.
@@ -350,8 +408,20 @@ object TerrainChunk {
                 val py = fy.coerceIn(0.0, CELLS.toDouble())
                 val i = kotlin.math.floor(px).toInt().coerceAtMost(CELLS - 1)
                 val j = kotlin.math.floor(py).toInt().coerceAtMost(CELLS - 1)
-                val v = j * SIDE + i + if (px - i + py - j <= 1.0) SIDE else 1
+                val lower = px - i + py - j <= 1.0
+                val v = j * SIDE + i + if (lower) SIDE else 1
                 source.copyInto(out, into, v * STRIDE_FLOATS + 6, v * STRIDE_FLOATS + 9)
+                if (!coast) return
+                // Red: 2 more is land, and below 0 is sea, 1 and its depth in kilometres with twice
+                // its bed's red in hundredths.
+                val facets = (source[v * STRIDE_FLOATS + 9] / LAND_FACETS).toInt()
+                val dry = codes[v] < 0.5f || facets and (if (lower) CoarseCoast.LOWER_LAND else CoarseCoast.UPPER_LAND) != 0
+                if (dry) {
+                    out[into] += 2f
+                } else {
+                    if (facets != 0) TerrainPalette.shoreBed(world).copyInto(out, into)
+                    out[into] = -(codes[v] + 2f * kotlin.math.round(out[into] * 100f))
+                }
             }
             faceColour(x + 1.0 / 6.0, y - 1.0 / 3.0, o + 6)
             faceColour(x - 1.0 / 6.0, y + 1.0 / 3.0, o + 13)

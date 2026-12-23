@@ -95,6 +95,12 @@ sealed interface WorldEvent {
      */
     data class FeatEarned(val owner: String, val title: String, val grade: String, val insight: Int, val vessel: VesselId) : WorldEvent
 
+    /** Something new in [owner]'s logbook. */
+    data class Noted(val owner: String, val title: String, val text: String) : WorldEvent
+
+    /** [id] came down from a flight and is at rest, or settled in the sea, with nothing broken. */
+    data class SafeLanding(val id: VesselId) : WorldEvent
+
     /** A part failed but the craft flies on, like a leg collapsing or a chute tearing away. */
     data class PartFailed(
         val id: VesselId,
@@ -194,19 +200,35 @@ class World(
      */
     var program: com.rm.apogee.core.career.Program? = null
 
+    /** Every player's logbook, in free play and in a career. */
+    val logbooks = com.rm.apogee.core.career.Logbooks()
+
+    /** Off for a tutorial, whose flights aren't written down. */
+    var keepsLogbooks: Boolean = true
+
+    private val safeLandings = SafeLandings()
+
+    private val logging: Boolean get() = keepsLogbooks && !isReplica
+
     /** A world event from outside this class, like the career's feats. */
     internal fun raise(event: WorldEvent) {
         pendingEvents.add(event)
     }
 
-    /** Events the career has already seen, from the start of [pendingEvents]. */
+    /** Events the career and [safeLandings] have already seen, from the start of [pendingEvents]. */
     private var careerSeen = 0
 
     /**
-     * The career watching what happened since it last looked, and every craft too if [look] is set.
+     * The career, logbooks and landings watching what happened since they last looked, and every
+     * craft too if [look] is set.
      */
     private fun watchCareer(look: Boolean) {
         if (look) lookForWonders()
+        if (!isReplica) {
+            safeLandings.hear(this, pendingEvents, careerSeen)
+            if (look) safeLandings.look(this)
+        }
+        if (look && logging) logbooks.look(this)
         val program = program ?: run { careerSeen = pendingEvents.size; return }
         val fresh = if (careerSeen < pendingEvents.size) pendingEvents.subList(careerSeen, pendingEvents.size).toList() else emptyList()
         program.observe(this, fresh, look)
@@ -1969,6 +1991,8 @@ class World(
 
         val merged = mergeDesigns(keeper, absorbed, dock) ?: return null
         val mergedDefs = merged.parts.map { catalog.require(it.partId) }
+        // Whatever is timed on the other, onto the keeper's clock.
+        val joinShift = clockOf(keeper) - clockOf(absorbed)
         keeper.absorb(merged, mergedDefs, absorbed)
 
         keeper.body.position.setTo(combinedCentre)
@@ -1985,6 +2009,8 @@ class World(
         pendingEvents.add(WorldEvent.VesselStructureChanged(keeper.id))
         reseat(keeper)
         program?.joined(this, keeper, absorbed)
+        logbooks.retime(absorbed, joinShift)
+        logbooks.joined(keeper, absorbed, joinShift)
         return keeper
     }
 
@@ -2898,6 +2924,7 @@ class World(
             spawned.ownerName = vessel.ownerName
         }
         program?.undocked(this, vessel, spawned)
+        logbooks.cameOff(this, vessel, spawned, undocked = true)
         justSeparated[pairKey(vessel.id.raw, spawned.id.raw)] = time + UNDOCK_GRACE
         vessel.wake(); spawned.wake()
         pendingEvents.add(WorldEvent.Undocked(vessel.id, spawned.id, ref?.face?.copy() ?: vessel.body.position.copy(), vessel.referenceBodyId))
@@ -3244,6 +3271,7 @@ class World(
             setDownBeside(vessel, debris)
             vesselsById[debris.id] = debris
             program?.undocked(this, vessel, debris)
+            logbooks.cameOff(this, vessel, debris, undocked = true)
             justSeparated[pairKey(vessel.id.raw, debris.id.raw)] = time + SEPARATION_GRACE
             pendingEvents.add(WorldEvent.VesselStructureChanged(vessel.id))
             pendingEvents.add(WorldEvent.VesselSpawned(debris.id))
@@ -3271,6 +3299,7 @@ class World(
 
         vesselsById[debris.id] = debris
         program?.cameOff(this, vessel, debris)
+        logbooks.cameOff(this, vessel, debris, undocked = false)
         // The halves overlap as they part and can meet again if the craft turns or the spent half
         // drags more. Neither is a collision.
         justSeparated[pairKey(vessel.id.raw, debris.id.raw)] = time + SEPARATION_GRACE
@@ -3543,6 +3572,7 @@ class World(
                 if (contacts.shaking) contacts.shakeVelocity else null) { fell(it) }
             val report = contacts.report
             vessel.touchingGround = report.hadContact
+            if (report.hadContact) vessel.trip?.let { if (it.airborne && report.worstImpactSpeed > it.hit) it.hit = report.worstImpactSpeed }
             if (!vessel.rightingStart.isNaN()) stepRighting(vessel, attractor)
             crossRings(vessel, attractor)
             // Molten ground: whatever touches it is gone.
@@ -4765,6 +4795,7 @@ class World(
             debris.body.angularVelocity.setTo(angularVelocity)
             vesselsById[debris.id] = debris
             program?.cameOff(this, vessel, debris)
+            logbooks.cameOff(this, vessel, debris, undocked = false)
             pendingEvents.add(WorldEvent.VesselSpawned(debris.id))
             spawned.add(debris.id)
             if (debris.body.mass < WRECKAGE_KG && debris.defs.none { it.module<com.rm.apogee.core.part.Command>() != null }) {
@@ -4884,6 +4915,7 @@ class World(
         vessel.ringSide = Double.NaN
         pendingEvents.add(WorldEvent.BodyChanged(vessel.id, attractor.id, next.id))
         program?.crossed(this, vessel, attractor.id, next.id, at)
+        if (logging) logbooks.crossed(this, vessel, next.id, at)
         return true
     }
 
@@ -4919,6 +4951,7 @@ class World(
             vessel.ringSide = Double.NaN
             pendingEvents.add(WorldEvent.BodyChanged(vessel.id, attractor.id, next.id))
             program?.crossed(this, vessel, attractor.id, next.id, start + hi)
+            if (logging) logbooks.crossed(this, vessel, next.id, start + hi)
             // On from the crossing about the new body, which may hold moons of its own. A few at
             // most, so a craft grazing an edge can't go back and forth for ever.
             if (crossings < 2) coast(vessel, h - hi, start + hi, crossings + 1)
@@ -5380,6 +5413,7 @@ class World(
             if (shift != 0.0 && bubbles[vessel.id.raw] !== bubble) {
                 hailCheckedTo[vessel.id.raw]?.let { hailCheckedTo[vessel.id.raw] = it + shift }
                 vessel.retime(shift)
+                logbooks.retime(vessel, shift)
             }
             bubbles[vessel.id.raw] = bubble
         }
@@ -5465,6 +5499,7 @@ class World(
                 vessel.body.orientation.setTo((attractor.rotationAt(time) * attractor.rotationAt(bubble.time).conjugate() * vessel.body.orientation).normalizeInPlace())
             }
             vessel.retime(-lead)
+            logbooks.retime(vessel, -lead)
         }
     }
 
@@ -5522,6 +5557,9 @@ class World(
                 // The planet's turn over the gap, applied to the craft.
                 attractor.rotationAt(until, turn)
                 turn.setTo(turn * attractor.rotationAt(time).conjugate())
+                vessel.trip?.retime(seconds)
+                vessel.landing?.retime(seconds)
+                logbooks.retime(vessel, seconds)
                 turn.rotate(body.position, body.position)
                 turn.rotate(body.linearVelocity, body.linearVelocity)
                 turn.rotate(body.angularVelocity, body.angularVelocity)
@@ -5706,6 +5744,8 @@ class World(
         mode = if (program != null) WorldSave.MODE_CAREER else WorldSave.MODE_SANDBOX,
         careers = program?.all?.toList() ?: emptyList(),
         firsts = program?.firsts?.toList() ?: emptyList(),
+        logbooks = logbooks.all.toList(),
+        crewTrips = logbooks.savedTrips(),
         universeTime = time,
         nextVesselId = nextVesselId,
         vessels = vesselsById.values.map { vessel ->
@@ -5762,6 +5802,7 @@ class World(
                 anchored = vessel.anchored,
                 afloat = vessel.anchored && vessel.afloat,
                 log = vessel.log?.duplicate(),
+                trip = vessel.trip?.duplicate(),
                 hailCheckedTo = hailCheckedTo[vessel.id.raw],
                 sleepPosition = sleep?.first,
                 sleepRotation = sleep?.second,
@@ -5801,6 +5842,7 @@ class World(
         stripes.putAll(save.stripes)
         wondersFound.clear()
         for ((owner, ids) in save.wondersFound) wondersFound[owner] = com.rm.apogee.core.concurrentSetOf<String>().also { it.addAll(ids) }
+        logbooks.restore(save)
         save.weather?.let { weatherConfig = it }
         program = if (save.mode == WorldSave.MODE_CAREER) {
             com.rm.apogee.core.career.Program().also { it.restore(save.careers, save.firsts) }
@@ -5909,6 +5951,7 @@ class World(
             vessel.ballonet = saved.ballonet
             vessel.stunnedUntil = saved.stunnedUntil
             vessel.log = saved.log?.duplicate()
+            vessel.trip = saved.trip?.duplicate()
             saved.hailCheckedTo?.let { hailCheckedTo[saved.id] = it }
             vessel.surveyBody = saved.surveyBody
             vessel.surveyProgress = saved.surveyProgress
@@ -6083,6 +6126,7 @@ class World(
         val vessel = vesselsById.remove(id) ?: return
         // Reset, or removed somewhere they could walk away from: crew go home. Otherwise they're lost.
         val home = reason == RESET_REASON || (reason == REMOVED_REASON && recoverable(vessel))
+        if (home && reason == REMOVED_REASON && logging) logbooks.recovered(this, vessel)
         for (seat in vessel.crew) for (member in seat) if (home) releaseCrew(member) else loseCrew(member, vessel, reason)
         pendingEvents.add(WorldEvent.VesselDestroyed(id, reason))
     }
@@ -6514,6 +6558,7 @@ class World(
         craft.crew[part] = craft.crew[part].filter { it != crewId }.toLongArray()
         suit.crew[0] = longArrayOf(crewId)
         setCrew(member.copy(vessel = suit.id.raw))
+        logbooks.retime(suit, clockOf(suit) - clockOf(craft))
         pendingEvents.add(WorldEvent.VesselStructureChanged(craft.id))
         pendingEvents.add(WorldEvent.VesselStructureChanged(suit.id))
         return suit
@@ -6535,6 +6580,7 @@ class World(
         suit.crew[0] = Vessel.NO_CREW
         setCrew(member.copy(vessel = target.id.raw))
         program?.boarded(this, suit, target)
+        if (logging) logbooks.boarded(this, crewId, suit, target)
         destroy(suit.id, BOARDED_REASON)
         target.wake()
         pendingEvents.add(WorldEvent.VesselStructureChanged(target.id))
@@ -6829,6 +6875,7 @@ class World(
     /** [id] is home again, ready to fly. */
     private fun releaseCrew(id: Long) {
         val member = crew[id] ?: return
+        logbooks.forget(id)
         setCrew(member.copy(status = com.rm.apogee.core.crew.CrewStatus.AVAILABLE, vessel = -1L))
     }
 
@@ -6836,6 +6883,7 @@ class World(
     private fun loseCrew(id: Long, vessel: Vessel?, how: String) {
         val member = crew[id] ?: return
         if (member.status == com.rm.apogee.core.crew.CrewStatus.LOST) return
+        logbooks.forget(id)
         val where = vessel?.let { system.bodies[it.referenceBodyId]?.displayName } ?: ""
         setCrew(
             member.copy(

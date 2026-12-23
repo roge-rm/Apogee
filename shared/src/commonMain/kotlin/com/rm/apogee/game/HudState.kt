@@ -45,7 +45,11 @@ class HudState {
      * A feat just earned (good) or a launch the career refused, shown for a few seconds in the
      * prompt slot.
      */
-    data class Banner(val title: String, val detail: String, val good: Boolean, val id: Long)
+    data class Banner(
+        val title: String, val detail: String, val good: Boolean, val id: Long,
+        /** From the logbook: one small line. */
+        val quiet: Boolean = false,
+    )
     var banner: Banner? by mutableStateOf(null)
 
     /**
@@ -56,6 +60,11 @@ class HudState {
     var career: com.rm.apogee.core.career.CareerState? by mutableStateOf(null)
     var worldFirsts: List<com.rm.apogee.core.career.WorldFirst> by mutableStateOf(emptyList())
     var programOpen: Boolean by mutableStateOf(false)
+
+    /** This player's logbook, or null if none is kept here, and the places they've found. */
+    var logbook: com.rm.apogee.core.career.Logbook? by mutableStateOf(null)
+    var placesFound: Set<String> by mutableStateOf(emptySet())
+    var logbookOpen: Boolean by mutableStateOf(false)
 
     /** The feat this player has pinned in that career, or null for none. */
     var goal: com.rm.apogee.core.career.Feat? by mutableStateOf(null)
@@ -444,7 +453,7 @@ class HudState {
 
     /** Whether something is open over the flight that a controller and the keys should work instead of the craft. */
     val panelOpen: Boolean
-        get() = exitMenuOpen || programOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
+        get() = exitMenuOpen || programOpen || logbookOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
             lightPickerOpen || retireAsked
 
     /** Closes the top thing open over the flight, if there is one. True if something closed. */
@@ -453,6 +462,7 @@ class HudState {
             exitMenuOpen -> exitMenuOpen = false
             retireAsked -> retireAsked = false
             programOpen -> programOpen = false
+            logbookOpen -> logbookOpen = false
             craftListOpen -> craftListOpen = false
             sasPickerOpen -> sasPickerOpen = false
             warpPickerOpen -> warpPickerOpen = false
@@ -513,6 +523,9 @@ class HudState {
         goal = null
         worldFirsts = emptyList()
         programOpen = false
+        logbook = null
+        placesFound = emptySet()
+        logbookOpen = false
         rcsArmed = false
         rcsSlide = false
         rcsLeft = null

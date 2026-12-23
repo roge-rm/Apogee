@@ -88,6 +88,12 @@ object TerrainPalette {
         out[offset + 2] = b * jitter
     }
 
+    /** The bed under the water's edge: sand, or a methane sea's dark grains. Also farShoreBed in [Shaders]. */
+    fun shoreBed(world: String): FloatArray = if (world == "aurantia") METHANE_SHORE else SAND_SHORE
+
+    private val SAND_SHORE = floatArrayOf(0.72f, 0.66f, 0.46f)
+    private val METHANE_SHORE = floatArrayOf(0.30f, 0.24f, 0.16f)
+
     /** Sea over ground [depth] metres down, lighter in the shallows. */
     fun water(depth: Double, out: FloatArray, offset: Int, world: String = "terra") {
         val t = (depth / 900.0).coerceIn(0.0, 1.0).toFloat()

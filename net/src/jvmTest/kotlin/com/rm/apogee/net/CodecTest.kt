@@ -166,4 +166,22 @@ class CodecTest {
         // A canary, not a hard budget: tens of KB for a 13-part rocket means the schema's wrong.
         assertTrue("craft design encoded to $size bytes", size < 8_000)
     }
+
+    @Test
+    fun `a logbook round-trips, and a quiet line reads as a feat to a client without them`() {
+        val book = com.rm.apogee.core.career.Logbook(
+            "p1",
+            worlds = mapOf("luna" to com.rm.apogee.core.career.WorldEntry(com.rm.apogee.core.career.Reached.LANDED, 5.0)),
+            bests = mapOf("walk" to com.rm.apogee.core.career.BestEntry(812.0, "Ada", 9.0)),
+            flights = 3,
+            longestTrip = com.rm.apogee.core.career.TripEntry(90.0, listOf("luna"), "Moth", 7.0),
+        )
+        assertEquals(ServerMessage.Logbook(book), Codec.decodeServerMessage(Codec.encode(ServerMessage.Logbook(book))))
+        val line = ServerMessage.Feat("New best", "Longest walk, 812 m", 0, quiet = true)
+        assertEquals(line, Codec.decodeServerMessage(Codec.encode(line)))
+        assertEquals(ServerMessage.SafeLanding(7), Codec.decodeServerMessage(Codec.encode(ServerMessage.SafeLanding(7))))
+        // A message of a type it doesn't know fails to decode, and GameClient drops it.
+        val unknown = Codec.encode(ServerMessage.Logbook(book)).decodeToString(throwOnInvalidSequence = false).replaceFirst("logbook", "logbooq")
+        assertTrue(runCatching { Codec.decodeServerMessage(unknown.encodeToByteArray()) }.isFailure)
+    }
 }

@@ -616,7 +616,23 @@ sealed interface ServerMessage {
     /** A feat or a visit just credited to this player. [grade] is blank for an ungraded one. */
     @Serializable
     @SerialName("feat")
-    data class Feat(val title: String, val grade: String, val insight: Int) : ServerMessage
+    data class Feat(
+        val title: String,
+        val grade: String,
+        val insight: Int,
+        /** A line from the logbook, shown quietly, with [grade] as its text. Older clients show it as a feat. */
+        val quiet: Boolean = false,
+    ) : ServerMessage
+
+    /** This player's logbook, sent on joining and whenever it changes. Older clients drop it. */
+    @Serializable
+    @SerialName("logbook")
+    data class Logbook(val book: com.rm.apogee.core.career.Logbook) : ServerMessage
+
+    /** This player's craft has landed safely, for its sound. Older clients drop it. */
+    @Serializable
+    @SerialName("safeLanding")
+    data class SafeLanding(val vessel: Long) : ServerMessage
 
     /** A launch or an unlock the career wouldn't allow, and why. */
     @Serializable

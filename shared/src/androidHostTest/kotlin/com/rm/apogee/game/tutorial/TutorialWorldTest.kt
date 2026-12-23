@@ -77,4 +77,33 @@ class TutorialWorldTest {
         // An orbit late, a bigger one still gets there.
         assertTrue("${(60..90).minOf { passes(it.toDouble(), 1) }}", (60..90).any { passes(it.toDouble(), 1) < 3_000.0 })
     }
+
+    @Test
+    fun `a tutorial's flight goes in no logbook`() {
+        val (world, id) = TutorialWorld.inOrbit(start("coming-home"), catalog, "me")
+        repeat(900) { world.step(1.0 / 60.0) }
+        assertEquals(null, world.vessel(VesselId(id))!!.trip)
+        assertEquals(com.rm.apogee.core.career.Logbook("me"), world.logbooks.of("me"))
+    }
+
+    @Test
+    fun `a tutorial's safe landing is still told of`() {
+        val world = TutorialWorld.fresh(catalog)
+        val craft = world.spawnOnSurface(com.rm.apogee.core.craft.StockCraft.lander(catalog), com.rm.apogee.core.world.World.launchSites.first { it.id == "cape" })
+        for (i in craft.defs.indices) if (craft.defs[i].hasModule<com.rm.apogee.core.part.LandingLeg>()) craft.setLegDeploy(i, 1.0)
+        craft.wake()
+        val up = craft.body.position.normalized()
+        craft.body.position.addScaledInPlace(up, 120.0)
+        craft.touchingGround = false
+        craft.countGrounded(false, 1.0)
+        var told = 0
+        repeat(80 * 60) {
+            val ground = world.attractorFor(craft).surfaceVelocityAt(craft.body.position)
+            val fall = -(craft.body.linearVelocity.copy().subInPlace(ground) dot craft.body.position.normalized())
+            if (!craft.touchingGround && !craft.dormant && fall > 2.0) craft.body.linearVelocity.addScaledInPlace(craft.body.position.normalized(), fall - 2.0)
+            world.step(1.0 / 60.0)
+            told += world.drainEvents().count { it is com.rm.apogee.core.world.WorldEvent.SafeLanding && it.id == craft.id }
+        }
+        assertEquals(1, told)
+    }
 }

@@ -21,10 +21,13 @@ class FarGlobeTest {
 
     @Test
     fun `Terra from afar has land and sea`() {
-        val all = colours("terra")
-        val sea = all.count { (r, g, b) -> b > r + 0.1f && b > g }
-        val land = all.count { (r, g, b) -> g >= b || r >= b }
-        assertTrue("sea $sea and land $land of ${all.size}", sea > all.size / 4 && land > all.size / 20)
+        val body = system.body("terra")
+        val globe = PlanetMesh.buildGlobe(body.terrain, body.radius, 48, "terra")
+        val all = globe.vertices.size / TerrainChunk.STRIDE_FLOATS
+        // The shader colours whatever's marked wet as sea, by its depth.
+        val sea = (0 until all).count { globe.vertices[it * TerrainChunk.STRIDE_FLOATS + 9] >= 0.5f }
+        val land = all - sea
+        assertTrue("sea $sea and land $land of $all", sea > all / 4 && land > all / 20)
     }
 
     @Test

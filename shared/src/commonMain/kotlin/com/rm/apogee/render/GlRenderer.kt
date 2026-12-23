@@ -149,6 +149,9 @@ class GlRenderer(
      */
     val terrainSource = TerrainSource()
     private var globeMesh: TerrainMesh? = null
+    private var globePatches: PlanetMesh.Patches? = null
+    /** Half the frame's view at one metre, up and down. */
+    private var frameTanY = 1.0
     /** The radius the uploaded globe was built for, in metres; 0 for unknown. */
     private var uploadedGlobeRadius = 0.0
     private var particleRenderer: ParticleRenderer? = null
@@ -412,6 +415,7 @@ class GlRenderer(
         latest.world?.water?.copyInto(frameWater)
         val aspect = viewportWidth.toDouble() / viewportHeight.toDouble()
 
+        frameTanY = tan(latest.fovYRadians / 2)
         viewMatrix.setViewFromCameraRotation(interpolatedCameraRot)
         interpolatedCameraRot.rotate(Vec3.unitX(), cameraRight)
         interpolatedCameraRot.rotate(Vec3.unitY(), cameraUp)
@@ -430,6 +434,9 @@ class GlRenderer(
 
         // --- far pass: sky and planet -------------------------------------
         val world = latest.world
+        var chunksFar = false
+        // One list for the whole frame, so the globe and the chunks agree on who covers what.
+        val chunks = terrainSource.drawList()
         if (world != null && world.underwater) {
             // Under the water there's no sky, only the murk.
             GLES30.glClearColor(frameFog[0], frameFog[1], frameFog[2], 1f)
@@ -446,7 +453,9 @@ class GlRenderer(
             mark(2)
             uploadPendingTerrain()
             mark(3)
-            drawGlobe(world, cameraPos, atmosphereFactor)
+            drawGlobe(world, cameraPos, atmosphereFactor, chunks)
+            chunksFar = terrainSource.chunksFar
+            if (chunksFar) drawChunks(world, cameraPos, atmosphereFactor, chunks, far = true)
             mark(4)
             drawItems(latest.farItems, null, latest, 0.0, cameraPos, farViewProjection.m)
             drawFarGlobes(latest.farGlobes, world, cameraPos, atmosphereFactor)
@@ -473,7 +482,9 @@ class GlRenderer(
         // The patch belongs in the near pass: the far pass starts at 100 m, which would leave the
         // craft on the edge of a hole.
         mark(6)
-        if (world != null) drawChunks(world, cameraPos, atmosphereFactorAt(world))
+        if (world != null && !chunksFar) drawChunks(world, cameraPos, atmosphereFactorAt(world), chunks, far = false)
+        mark(7)
+        if (world != null) drawScatter(world, cameraPos, atmosphereFactorAt(world))
         mark(8)
         drawVessels(latest, previous, alpha, cameraPos)
         mark(9)
@@ -644,6 +655,7 @@ class GlRenderer(
     private fun uploadPendingTerrain() {
         terrainSource.globe(uploadedGlobe)?.let { pending ->
             globeMesh?.upload(pending.data.vertices, pending.data.indices)
+            globePatches = pending.data.patches
             uploadedGlobe = pending.revision
             uploadedGlobeRadius = pending.radius
         }
@@ -786,9 +798,10 @@ class GlRenderer(
             shader.setVec3("uFarRim", far.rim[0], far.rim[1], far.rim[2])
             shader.setVec4("uFarDust", far.dustColour[0], far.dustColour[1], far.dustColour[2], far.dust)
             applyShadowUniforms(shader, false)
-            mesh.draw()
+            drawPatches(mesh, far.globe.patches, shader, far.position, far.rotation, far.radius, cameraPos, 0.0)
         }
         shader.setFloat("uSkyBody", 0f)
+        shader.setFloat("uGlobe", 0f)
     }
 
     /** The terrain program for [world]: the tsunami one only with a tsunami near, its cheaper one on LOW. */
@@ -803,7 +816,7 @@ class GlRenderer(
     }
 
     /** The whole body, for the view from any distance. */
-    private fun drawGlobe(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float) {
+    private fun drawGlobe(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float, chunks: List<DrawEntry>) {
         val shader = terrainFor(world) ?: return
         val mesh = globeMesh ?: return
         if (!mesh.isReady || !world.drawFarSurface) return
@@ -817,9 +830,59 @@ class GlRenderer(
         applySurfaceUniforms(shader, world, atmosphereFactor, cameraPos)
         applyShadowUniforms(shader, false)
         applyLamps(shader, false)
-        // A little inside the chunks' reach, so there's no gap.
-        shader.setFloat("uDiscardNearer", (world.chunkRange * 0.85).toFloat())
-        mesh.draw()
+        // A little inside the chunks' reach, so there's no gap. The frame can be older than the list.
+        val covered = if (chunks.isEmpty()) 0.0 else world.chunkRange * 0.85
+        shader.setFloat("uDiscardNearer", covered.toFloat())
+        drawPatches(mesh, globePatches, shader, NO_OFFSET, interpolatedBodyRotation, world.radius, cameraPos, covered)
+        shader.setFloat("uGlobe", 0f)
+    }
+
+    private val patchCentre = Vec3()
+    private val patchFrom = Vec3()
+    private val patchToCamera = Vec3()
+    private var patchRuns = IntArray(64)
+
+    /**
+     * Draws what can be seen of a globe [radius] metres in radius at [position]: squares on screen,
+     * this side of its horizon and not wholly nearer than [covered] metres.
+     */
+    private fun drawPatches(
+        mesh: TerrainMesh, patches: PlanetMesh.Patches?, shader: ShaderProgram,
+        position: Vec3, rotation: Quat, radius: Double, cameraPos: Vec3, covered: Double,
+    ) {
+        shader.setFloat("uGlobe", if (patches != null) 1f else 0f)
+        if (patches == null) return mesh.draw()
+        val spheres = patches.spheres
+        val from = patchFrom.setTo(cameraPos).subInPlace(position)
+        val away = (from.length / radius).coerceAtLeast(patches.lowest)
+        val toCamera = rotation.inverseRotate(from, patchToCamera).normalizeInPlace()
+        // How far round the globe its lowest ground lets its highest show.
+        val horizon = kotlin.math.acos(patches.lowest / away) + kotlin.math.acos(patches.lowest / patches.highest)
+        val tanY = frameTanY
+        val aspect = viewportWidth.toDouble() / viewportHeight
+        var runs = 0
+        var last = -2
+        for (k in 0 until patches.count) {
+            val o = k * 4
+            val x = spheres[o].toDouble(); val y = spheres[o + 1].toDouble(); val z = spheres[o + 2].toDouble()
+            val length = kotlin.math.sqrt(x * x + y * y + z * z)
+            // Room for the tide and a tsunami on its water.
+            val reach = spheres[o + 3] + PATCH_MARGIN / radius
+            val round = horizon + kotlin.math.asin((reach / length).coerceAtMost(1.0))
+            if (round < Math.PI && x * toCamera.x + y * toCamera.y + z * toCamera.z < length * kotlin.math.cos(round)) continue
+            rotation.rotate(patchCentre.setTo(x, y, z), patchCentre).mulInPlace(radius).subInPlace(from)
+            if (patchCentre.length + reach * radius < covered) continue
+            if (!terrainVisibility.visible(patchCentre, reach * radius, interpolatedCameraRot, tanY, aspect)) continue
+            if (k == last + 1) {
+                patchRuns[runs * 2 - 1] = k
+            } else {
+                if (runs * 2 + 2 > patchRuns.size) patchRuns = patchRuns.copyOf(patchRuns.size * 2)
+                patchRuns[runs * 2] = k; patchRuns[runs * 2 + 1] = k
+                runs++
+            }
+            last = k
+        }
+        mesh.drawRuns(patchRuns, runs, PlanetMesh.PATCH_INDICES)
     }
 
     /** Chunk meshes that aren't drawn any more, kept to be written over. A few at most. */
@@ -830,14 +893,15 @@ class GlRenderer(
     }
 
     /**
-     * The chunks the game side chose, drawn in the near pass over the globe. Vertices are metres
+     * The chunks the game side chose, drawn over the globe: in the near pass, or from orbit in the
+     * far one, whose depth reaches that far. Vertices are metres
      * from each chunk's centre and the camera is subtracted here in double, so float only sees a
      * few metres and the ground doesn't shimmer.
      */
-    private fun drawChunks(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float) {
+    private fun drawChunks(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float, list: List<DrawEntry>, far: Boolean) {
+        val projection = if (far) farViewProjection else nearViewProjection
         val tsunamiShader = terrainFor(world) ?: return
         val indices = chunkIndices ?: return
-        val list = terrainSource.drawList()
 
         // Upload a few new ones per frame: each is a buffer allocation and copy, and dozens at once
         // over new ground is a visible hitch. Anything not uploaded is skipped this frame (the
@@ -871,7 +935,7 @@ class GlRenderer(
 
         var shader: ShaderProgram? = null
         val now = System.nanoTime()
-        val tanY = 1.0 / nearProjection.m[5]
+        val tanY = frameTanY
         val aspect = viewportWidth.toDouble() / viewportHeight
         // The packed field bounds the shader's interpolated wave height. Flood levels use two bytes.
         var waterMargin = Shaders.SEA_BLEND_SINK + kotlin.math.abs(world.tide) + maxOf(1.0, world.radius * 1e-6)
@@ -905,9 +969,11 @@ class GlRenderer(
                 shader = program
                 program.use()
                 applySurfaceUniforms(program, world, atmosphereFactor, cameraPos)
-                applyShadowUniforms(program, true)
-                applyLamps(program, true)
-                program.setMat4("uViewProjection", nearViewProjection.m)
+                // In the far pass, no shadows and no sea dark, as on the globe: coarse triangles dip
+                // under the datum between their corners.
+                applyShadowUniforms(program, !far)
+                applyLamps(program, !far)
+                program.setMat4("uViewProjection", projection.m)
                 program.setFloat("uDiscardNearer", 0f)
             }
             program.setFloat("uMorph", 1f - entry.detailAt(morphFocus) * arrival)
@@ -917,8 +983,9 @@ class GlRenderer(
             mesh.drawQuadrants(entry.quadrants)
         }
         drawnChunks = list.mapTo(HashSet()) { it.key }
+    }
 
-        mark(7)
+    private fun drawScatter(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float) {
         scatterRenderer?.draw(
             terrainSource.scatter.drawList(),
             interpolatedBodyRotation,
@@ -942,6 +1009,7 @@ class GlRenderer(
         cameraPos: Vec3,
     ) {
         shader.setFloat("uMorph", 0f)
+        shader.setFloat("uGlobe", 0f)
         shader.setMat4("uModel", modelMatrix.m)
         shader.setMat4("uViewProjection", farViewProjection.m)
         shader.setVec3(
@@ -2078,6 +2146,12 @@ class GlRenderer(
     private companion object {
         /** For what the sea's dark doesn't reach: the globe from far off. */
         val NO_SEA = FloatArray(4)
+
+        /** Where the world being flown over is drawn. */
+        val NO_OFFSET = Vec3()
+
+        /** How far a globe's water can move off its squares' own shape, in metres. */
+        const val PATCH_MARGIN = 500.0
 
         /** Cloud lobes within this ratio of distance share a band, drawn many per call. */
         const val BAND_RATIO = 1.6

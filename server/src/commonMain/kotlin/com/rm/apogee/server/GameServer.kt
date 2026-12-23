@@ -123,6 +123,12 @@ class PlayerSession internal constructor(
     @Volatile var wondersRevision: Int = -1
         internal set
 
+    /** The logbook last sent, or null for a blank one. It's a new one whenever it changes. */
+    internal var logbook: com.rm.apogee.core.career.Logbook? = null
+
+    /** Rounds of [GameServer.sendFuel] until a changed logbook may go out, or -1 for none sent yet. */
+    internal var logbookWait: Int = -1
+
     @Volatile var connected: Boolean = true
         internal set
 
@@ -1009,6 +1015,14 @@ class GameServer(
                         waiting.addLast(feat)
                     }
                 }
+                // Only worth telling while they're here.
+                is WorldEvent.Noted -> {
+                    val line = ServerMessage.Feat(event.title, event.text, 0, quiet = true)
+                    for (s in sessions) if (s.clientId == event.owner && s.connected) s.send(line, Channel.CONTROL)
+                }
+                is WorldEvent.SafeLanding -> for (s in sessions) {
+                    if (s.connected && flies(s, event.id.raw)) s.send(ServerMessage.SafeLanding(event.id.raw), Channel.CONTROL)
+                }
                 is WorldEvent.Surveyed -> broadcast(ServerMessage.Surveyed(world.surveyed.sorted()), Channel.STRUCTURE)
                 // Told to the pilot with the refuel state, not as an event of its own.
                 is WorldEvent.RefuelStopped -> refuelStops[event.id.raw] = event.reason
@@ -1169,6 +1183,14 @@ class GameServer(
                 session.wondersRevision = world.wondersRevision
                 session.send(ServerMessage.WondersFound(world.wondersFoundBy(session.clientId).sorted()), Channel.STRUCTURE)
             }
+            if (session.logbookWait > 0) session.logbookWait--
+            if (world.keepsLogbooks && session.logbookWait <= 0) world.logbooks.find(session.clientId).let { book ->
+                if (session.logbook !== book || session.logbookWait < 0) {
+                    session.logbook = book
+                    session.logbookWait = LOGBOOK_SECONDS * FUEL_HZ
+                    session.send(ServerMessage.Logbook(book ?: com.rm.apogee.core.career.Logbook(session.clientId)), Channel.STRUCTURE)
+                }
+            }
             // Feats in a career, and finds in free play too.
             unsentFeats.remove(session.clientId)?.forEach { session.send(it, Channel.CONTROL) }
             val vessel = session.controlledVessel?.let { world.vessel(it) } ?: continue
@@ -1284,6 +1306,8 @@ class GameServer(
 
         private const val MAX_CATCHUP_NANOS = 250_000_000L
         private const val FUEL_HZ = 4
+        /** A changed logbook goes out at most this often, in seconds. */
+        private const val LOGBOOK_SECONDS = 4
 
         fun default(catalog: PartCatalog = StockParts.catalog, config: ServerConfig = ServerConfig()) =
             GameServer(World.default(catalog), config)

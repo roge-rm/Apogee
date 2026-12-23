@@ -127,6 +127,17 @@ class TerrainMesh(private val shared: SharedIndexBuffer? = null) {
         GLES30.glBindVertexArray(0)
     }
 
+    /** Draws patches of [each] indices, from the first to the last of each pair of [runs], [count] pairs. */
+    fun drawRuns(runs: IntArray, count: Int, each: Int) {
+        if (!isReady) return
+        GLES30.glBindVertexArray(vao[0])
+        for (k in 0 until count) {
+            val from = runs[k * 2]
+            GLES30.glDrawElements(GLES30.GL_TRIANGLES, (runs[k * 2 + 1] - from + 1) * each, GLES30.GL_UNSIGNED_INT, from * each * 4)
+        }
+        GLES30.glBindVertexArray(0)
+    }
+
     /** Draws only the quarters in [mask] of a chunk. See [TerrainChunk.indices]. */
     fun drawQuadrants(mask: Int) {
         if (mask == DrawEntry.ALL_QUADRANTS) return draw()

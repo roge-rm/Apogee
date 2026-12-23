@@ -918,6 +918,22 @@ object Shaders {
 
     private fun withDefine(source: String, define: String) = source.replaceFirst("#version 300 es", "#version 300 es\n#define $define")
 
+    /** Water [depth] metres deep past the waves, in the waves' own colours by depth (see SeaScene.colour). */
+    private const val FAR_WATER = """
+        vec3 farWater(float depth, float methane) {
+            float shallow = 1.0 - smoothstep(1.0, 14.0, depth);
+            float mid = 1.0 - smoothstep(10.0, 60.0, depth);
+            // Liquid methane, as SeaScene has it.
+            if (methane > 0.5) return vec3(0.06, 0.045, 0.025) + vec3(0.10, 0.07, 0.03) * shallow;
+            return vec3(0.03, 0.20, 0.42) + (vec3(0.05, 0.40, 0.60) - vec3(0.03, 0.20, 0.42)) * mid
+                + (vec3(0.14, 0.72, 0.70) - vec3(0.05, 0.40, 0.60)) * shallow;
+        }
+        // The bed at its edge (TerrainPalette.shoreBed).
+        vec3 farShoreBed(float methane) { return methane > 0.5 ? vec3(0.30, 0.24, 0.16) : vec3(0.72, 0.66, 0.46); }
+        // How much of it hides the bed.
+        float farWaterHides(float depth) { return 0.35 + 0.57 * smoothstep(0.5, 20.0, depth); }
+    """
+
     val TERRAIN_VERTEX = """
         #version 300 es
         layout(location = 0) in vec3 aPosition;
@@ -941,6 +957,8 @@ object Shaders {
         uniform vec3 uBodyCentre;
         uniform float uMethane;  // 1 for a sea of liquid methane
         uniform float uSkirtDrop;  // metres this chunk's skirts hang below its edges
+        uniform float uGlobe;  // 1 for a globe: chunks' grids one after another, without skirts
+        $FAR_WATER
         $SEA_EDGE
         #ifdef NO_TSUNAMI
         $TSUNAMI_NONE
@@ -978,13 +996,17 @@ object Shaders {
         void main() {
             vec4 worldPos = uModel * vec4(aPosition, 1.0);
             vec4 coarsePos = uModel * vec4(aCoarsePosition, 1.0);
-            vSkirt = aWet >= 3.5 ? 1.0 : 0.0;
-            vSkirtDepth = aWet >= 3.5 ? uSkirtDrop : 0.0;
-            float code = aWet >= 3.5 ? aWet - 4.0 : aWet;
+            // On a coarse coast, which of this vertex's triangles are land: 1 lower, 2 upper, 3 both.
+            float facets = floor(aWet / ${TerrainChunk.LAND_FACETS});
+            float code = aWet - facets * ${TerrainChunk.LAND_FACETS};
+            vSkirt = code >= 3.5 ? 1.0 : 0.0;
+            vSkirtDepth = code >= 3.5 ? uSkirtDrop : 0.0;
+            if (code >= 3.5) code -= 4.0;
             float coarseCode = aCoarseWet >= 3.5 ? aCoarseWet - 4.0 : aCoarseWet;
             vCoarseLower = aCoarseColour;
             vCoarseUpper = aCoarseUpperColour;
             int vertex = gl_VertexID;
+            if (uGlobe > 0.5) vertex = vertex % ${TerrainChunk.SIDE * TerrainChunk.SIDE};
             if (vertex >= ${TerrainChunk.SIDE * TerrainChunk.SIDE}) {
                 int edge = (vertex - ${TerrainChunk.SIDE * TerrainChunk.SIDE}) / ${TerrainChunk.SIDE};
                 int along = (vertex - ${TerrainChunk.SIDE * TerrainChunk.SIDE}) % ${TerrainChunk.SIDE};
@@ -1037,24 +1059,17 @@ object Shaders {
                 float rise = waves ? smoothstep(uSeaReach * SEA_RISE, uSeaReach * SEA_BLEND, away) : 1.0;
                 float under = waves ? SEA_BLEND_SINK * (1.0 - smoothstep(uSeaReach * SEA_BLEND, uSeaReach, away)) : 0.0;
                 worldPos.xyz += up * (depth + uTide + wave.x - under) * rise;
-                // The waves' own colours by depth (see SeaScene.colour), over the bed as the waves
-                // let it show through, so the two meet unseen.
-                float shallow = 1.0 - smoothstep(1.0, 14.0, depth);
-                float mid = 1.0 - smoothstep(10.0, 60.0, depth);
-                vec3 water = vec3(0.03, 0.20, 0.42) + (vec3(0.05, 0.40, 0.60) - vec3(0.03, 0.20, 0.42)) * mid
-                    + (vec3(0.14, 0.72, 0.70) - vec3(0.05, 0.40, 0.60)) * shallow;
-                // Liquid methane, as SeaScene has it.
-                if (uMethane > 0.5) water = vec3(0.06, 0.045, 0.025) + vec3(0.10, 0.07, 0.03) * shallow;
-                vColour = water;
+                // Over the bed as the waves let it show through, so the two meet unseen.
+                vColour = farWater(depth, uMethane);
                 if (uTsunamiGrid.y > 0.5) {
                     vec3 crest = tsunamiCrest(wave, second, depth);
                     vTsunami = crest.xy;
                     vTsunamiPeriod = crest.z;
                 }
-                vSee = 0.35 + 0.57 * smoothstep(0.5, 20.0, depth);
+                vSee = farWaterHides(depth);
                 vDepth = depth;
                 vRise = rise;
-                vWet = 1.0;
+                vWet = 1.0 + facets;
             } else if (code < 0.5 && uFloodGrid.y > 0.5 && (uSeaReach <= 0.0 || away > uSeaReach * SEA_RISE)) {
                 // Low land a tsunami floods, past the waves: muddy water at its level, rising from
                 // the ground under the waves as the far sea does.
@@ -1127,6 +1142,8 @@ object Shaders {
         uniform float uFlatLight;     // 0..1: a whiteout's light from all round
         uniform float uFogDistance;   // weather fog: cloud, rain
         uniform vec3 uFogColor;
+        uniform float uMethane;       // 1 for a sea of liquid methane
+        $FAR_WATER
         $DUST_FOG
 
         out vec4 fragColor;
@@ -1161,12 +1178,45 @@ object Shaders {
                 n = normalize(vGroundNormal);
                 ground += normalize(vPosition - uBodyCentre) * vSkirtDepth;
             }
-            // Far water and its crack-hiding skirts share one continuous sea normal.
-            if (vWet > 0.5) n = normalize(vPosition - uBodyCentre);
             vec3 surface = vColour;
             float wet = vWet;
+            float depth = vDepth;
+            float hides = vSee;
+            float rise = vRise;
+            vec3 bedColour = vBed;
             vec2 fromCorner = vGrid - vGridCorner;
-            vec3 coarseColour = fromCorner.x - fromCorner.y >= 0.0 ? vCoarseLower : vCoarseUpper;
+            bool lower = fromCorner.x - fromCorner.y >= 0.0;
+            // A corner on a coarse coast can have land one side and sea the other.
+            if (wet > 1.5) {
+                float land = lower ? mod(wet - 1.0, 2.0) : floor((wet - 1.0) * 0.5);
+                wet = 1.0 - min(land, 1.0);
+                if (wet < 0.5) surface = vBed; else bedColour = farShoreBed(uMethane);
+            }
+            vec3 coarseColour = lower ? vCoarseLower : vCoarseUpper;
+            if (coarseColour.r < 0.0 || coarseColour.r > 1.5) {
+                // The parent's coast (see TerrainChunk.parentSurface). Triangles that change between
+                // land and sea do it one by one along the morph.
+                bool turned = uMorph > 0.3 + 0.6 * fract(sin(dot(vGridCorner, vec2(12.9898, 78.233)) + (lower ? 1.0 : 0.0)) * 437.5);
+                if (coarseColour.r > 1.5) {
+                    coarseColour.r -= 2.0;
+                    if (wet > 0.5 && turned) { wet = 0.0; surface = vBed; }
+                } else {
+                    float red = floor(-coarseColour.r * 0.5);
+                    float under = (-coarseColour.r - red * 2.0 - 1.0) * 1000.0;
+                    coarseColour = vec3(red * 0.01, coarseColour.gb);
+                    if (wet < 0.5 && !turned) coarseColour = surface;
+                    if (wet > 0.5) {
+                        surface = mix(surface, farWater(under, uMethane), uMorph);
+                        depth = mix(depth, under, uMorph);
+                    } else if (turned) {
+                        surface = farWater(under, uMethane);
+                        depth = under; rise = 1.0; wet = 1.0;
+                    }
+                    hides = farWaterHides(depth);
+                }
+            }
+            // Far water and its crack-hiding skirts share one continuous sea normal.
+            if (wet > 0.5) n = normalize(vPosition - uBodyCentre);
             if (wet < 0.5) surface = mix(surface, coarseColour, uMorph);
             // Sea floor the water has left: darker, and glinting.
             if (wet > 0.2 && wet < 0.5) surface *= 0.62;
@@ -1215,8 +1265,8 @@ object Shaders {
                 // no ring where one meets the other.
                 // The bed lit like ground and darkened by the water over it, as the bed under the
                 // waves is (underSea), under water lit like water and as clear as the waves.
-                vec3 bed = mix(vBed, coarseColour, uMorph) * (night * moonLeft(uDaylight) + duskGlow(uDaylight) + (0.06 + lambert * 1.10 * uLightScale) * daylight)
-                    * exp(-vDepth / uWater);
+                vec3 bed = mix(bedColour, coarseColour, uMorph) * (night * moonLeft(uDaylight) + duskGlow(uDaylight) + (0.06 + lambert * 1.10 * uLightScale) * daylight)
+                    * exp(-depth / uWater);
                 float shade = 0.22 + 1.25 * pow(lambert, 0.8) * uLightScale;
                 // Foam is white whichever way it's turned, as on the waves.
                 shade = mix(shade, (0.85 + 0.3 * lambert) * uLightScale, foam);
@@ -1226,10 +1276,10 @@ object Shaders {
                 vec3 sky = mix(uHaze, uSeaSky, 0.5) * (NIGHT_AIR + (1.0 - NIGHT_AIR) * daylight) * (0.5 + 0.5 * uLightScale);
                 water = mix(water, sky, reflected * 0.5 * (1.0 - foam));
                 // Still rising under the waves, it's more bed than water.
-                lit = mix(bed, water, mix(max(vSee, foam), 1.0, reflected) * vRise);
+                lit = mix(bed, water, mix(max(hides, foam), 1.0, reflected) * rise);
                 // The waves scatter the sun into sparkle. Flat, it's a broad dim sheen instead, about
                 // as bright on the whole.
-                lit += vec3(1.0, 0.96, 0.88) * pow(max(dot(n, halfway), 0.0), 40.0) * daylight * direct * 0.35 * uLightScale * vRise;
+                lit += vec3(1.0, 0.96, 0.88) * pow(max(dot(n, halfway), 0.0), 40.0) * daylight * direct * 0.35 * uLightScale * rise;
             } else {
                 // A glint off wet ground.
                 float glint = pow(max(dot(n, halfway), 0.0), 90.0);

@@ -48,6 +48,7 @@ object Recipes {
     const val CHUTE = 60
     const val CLUNK = 61
     const val SLAP = 62
+    const val SUCCESS = 63
 }
 
 /** What an impact is on, for how it rings. `material` in recipes.h. */

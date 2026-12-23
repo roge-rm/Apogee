@@ -29,6 +29,7 @@ float lifetime(int r, const float* p) {
         case recipe::CHUTE: return 1.3f;
         case recipe::CLUNK: return 0.7f;
         case recipe::SLAP: return 0.6f;
+        case recipe::SUCCESS: return p[0] < 0.5f ? 1.5f : 2.0f + 0.3f * p[0];
         default: return 1.0f;
     }
 }
@@ -129,6 +130,7 @@ float trim(int r) {
         case recipe::CHUTE: return 0.66f;
         case recipe::CLUNK: return 0.25f;
         case recipe::SLAP: return 0.2f;  // a knock under the engines
+        case recipe::SUCCESS: return 0.1f;  // between the music and a warning
         default: return 1.0f;
     }
 }
@@ -270,6 +272,9 @@ void Synth::startVoice(Voice& v, int r, int flags, const float* p, uint32_t seed
             v.env[1].trigger(0.0005f, 0.01f, sr);
             v.f[0].set(1500.0f * vary(v.rng, 0.15f), 0.7f, sr);
             setMetal(v.res, 0.4f, sr, &v.rng);
+            v.env[2].trigger(0.004f, 0.05f * vary(v.rng, 0.15f), sr);
+            v.f[1].set(450.0f * vary(v.rng, 0.12f), 1.0f, sr);
+            v.f[2].set(260.0f, 0.7f, sr);
             break;
         case recipe::THUNDER: {
             float close = clampf(p[0], 0.0f, 1.0f);
@@ -286,6 +291,7 @@ void Synth::startVoice(Voice& v, int r, int flags, const float* p, uint32_t seed
             v.env[0].trigger(0.002f, 0.01f, sr);
             break;
         case recipe::CAUTION:
+        case recipe::SUCCESS:
             break;
         case recipe::IGNITION:
             v.env[0].trigger(0.03f, 0.5f + 0.6f * p[0], sr);
@@ -609,7 +615,7 @@ void Synth::renderVoice(Voice& v, float& left, float& right) {
         case recipe::SEA: {
             // The open sea: each swell's wash rising and falling, each its own length and strength,
             // low and soft. Rough seas add a dark hiss of breaking crests, and a storm a deep roll
-            // under it.
+            // under it and a heavy churn over that, which a phone can play.
             float loud = clampf(p[0], 0, 1.5f), rough = clampf(p[1], 0, 1), storm = clampf(p[2], 0, 1);
             if (v.state[1] <= 0) { v.state[1] = 5.0f + 4.0f * rng.uniform(); v.state[2] = 0.5f + 0.5f * rng.uniform(); }
             v.state[0] += dt / v.state[1];
@@ -624,11 +630,20 @@ void Synth::renderVoice(Voice& v, float& left, float& right) {
                 v.f[0].set(160.0f + 360.0f * wash + 180.0f * rough, 0.6f, sr);
                 v.f[1].set(450.0f + 450.0f * rough, 0.7f, sr);
                 v.f[2].set(85.0f, 0.7f, sr);
+                v.f[3].set(300.0f + 100.0f * wash, 0.7f, sr);
+                v.f[4].set(650.0f, 0.6f, sr);
+                v.shaped = std::pow(storm, 0.58f);
             }
             v.f[0].process(v.brown.next(rng.white()) * 0.7f + v.pink.next(rng.white()) * 0.3f);
             v.f[1].process(v.pink2.next(rng.white()));
             v.f[2].process(v.f[0].low);
-            s = (v.f[0].low * (0.35f + 0.8f * wash) + v.f[1].low * 0.3f * rough * wash + v.f[2].low * 1.4f * storm) * loud;
+            float churn = 0;
+            if (storm > 0) {
+                v.f[3].process(v.brown2.next(rng.white()));
+                v.f[4].process(v.f[3].band);
+                churn = v.f[4].low * (0.5f + 0.7f * wash) * v.shaped * 1.05f;
+            }
+            s = (v.f[0].low * (0.35f + 0.8f * wash) + v.f[1].low * 0.3f * rough * wash + v.f[2].low * 0.9f * storm + churn) * loud;
             break;
         }
         case recipe::COMPLEX: {
@@ -1100,9 +1115,14 @@ void Synth::renderVoice(Voice& v, float& left, float& right) {
         }
         case recipe::STAGE: {
             v.f[0].process(rng.white());
-            float crack = v.f[0].high * v.env[0].next() * 1.2f;
+            float crack = v.f[0].high * v.env[0].next() * 0.8f;
             float clunk = v.res.process(rng.white() * v.env[1].next()) * 2.5f;
-            s = crack + clunk;
+            // The body of it: a soft knock in the middle, where a phone can still play it.
+            v.f[1].process(v.pink.next(rng.white()));
+            v.f[2].process(v.f[1].band);
+            // Less through the hull, which rings at the same pitch.
+            float body = v.f[2].high * v.env[2].next() * ((v.flags & flag::HULL) ? 12.0f : 17.0f);
+            s = crack + clunk + body;
             break;
         }
         case recipe::THUNDER: {
@@ -1129,6 +1149,39 @@ void Synth::renderVoice(Voice& v, float& left, float& right) {
             float on = (a < 0.12f || (a > 0.16f && a < 0.28f)) ? 1.0f : 0.0f;
             v.state[0] += (on - v.state[0]) * (dt / 0.004f);
             s = v.osc[0].sine(f, sr) * v.state[0] * 0.25f;
+            break;
+        }
+        case recipe::SUCCESS: {
+            // Felt-soft notes of a D chord, one after another, over a slow pad: two for a landing,
+            // three for a feat, and one more on top for silver and again for gold.
+            const int kind = static_cast<int>(clampf(p[0], 0, 3) + 0.5f);
+            constexpr float kNotes[] = {293.66f, 440.0f, 587.33f, 739.99f, 880.0f};
+            constexpr float kLevels[] = {1.0f, 0.8f, 0.6f, 0.4f, 0.22f};
+            const int first = kind == 0 ? 1 : 0, last = kind == 0 ? 2 : kind + 1;
+            const float ring = kind == 0 ? 0.32f : 0.5f + 0.06f * kind;
+            for (int i = first; i <= last; ++i) {
+                float t = v.age - 0.11f * (i - first);
+                if (t <= 0) break;
+                float& phase = i < 3 ? v.osc[i].phase : v.state[i - 3];
+                phase += kNotes[i] * dt;
+                phase -= std::floor(phase);
+                float tone = std::sin(kTwoPi * phase);
+                float rise = std::min(1.0f, t / 0.02f);
+                float level = rise * rise * (3.0f - 2.0f * rise) * std::exp(-t / ring) * kLevels[i];
+                // A little of the octave above, gone sooner than the note.
+                s += (tone + 0.25f * level * (1.0f - 2.0f * tone * tone)) * level;
+            }
+            if (kind > 0) {
+                float swell = std::min(1.0f, v.age / 0.4f);
+                float pad = swell * swell * (3.0f - 2.0f * swell) * std::exp(-v.age / 0.9f) * (0.1f + 0.06f * kind);
+                for (int i = 0; i < 2; ++i) {
+                    float& phase = v.state[2 + i];
+                    phase += kNotes[i] * 1.003f * dt;
+                    phase -= std::floor(phase);
+                    s += std::sin(kTwoPi * phase) * pad;
+                }
+            }
+            s *= clampf((lifetime(v.recipe, v.target) - v.age) / 0.4f, 0, 1);
             break;
         }
         case recipe::IGNITION: {

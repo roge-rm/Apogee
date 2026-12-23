@@ -3,6 +3,7 @@ package com.rm.apogee.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import com.rm.apogee.ui.components.Backdrop
 import com.rm.apogee.ui.components.NextFeatsPanel
 import com.rm.apogee.ui.components.PinButton
 import com.rm.apogee.ui.components.medalLine
+import com.rm.apogee.ui.components.padFocus
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
@@ -52,7 +54,7 @@ import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
 import com.rm.apogee.platform.format
 
-/** A career's program: insight to spend on the tech tree, feats and grades, and worlds visited. */
+/** A career's program: insight to spend on the tech tree, feats and grades, worlds visited, and bests from the [logbook]. */
 @Composable
 fun ProgramScreen(
     state: CareerState,
@@ -65,10 +67,13 @@ fun ProgramScreen(
     /** The feat pinned as this career's goal, and how to pin another, or none with null. */
     pinned: Feat? = null,
     onPin: (Feat?) -> Unit = {},
+    /** The player's logbook, or null if the server keeps none. */
+    logbook: com.rm.apogee.core.career.Logbook? = null,
     /** Back to the Play screen, or to the flight it was opened over. */
     onClose: (() -> Unit)? = null,
+    startTab: Int = 0,
 ) {
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(startTab) }
     var note by remember { mutableStateOf<String?>(null) }
     Backdrop(maxContentWidth = Dimens.PanelContentMaxWidth, title = "Program", onBack = onClose) { content ->
         Column(content, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -76,20 +81,7 @@ fun ProgramScreen(
             Spacer(Modifier.height(10.dp))
             NextFeatsPanel(state, tree, pinned, onPin)
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for ((k, label) in listOf("Tree", "Feats", "Worlds").withIndex()) {
-                    val on = k == tab
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (on) ApogeeColors.Accent else ApogeeColors.SurfaceRaised)
-                            .clickable { tab = k }
-                            .padding(horizontal = 18.dp, vertical = 8.dp),
-                    ) {
-                        Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) ApogeeColors.Surface else Color.White.alpha(ApogeeAlpha.BODY))
-                    }
-                }
-            }
+            TabRow(listOf("Tree", "Feats", "Worlds") + if (logbook != null) listOf("Bests") else emptyList(), tab) { tab = it }
             note?.let {
                 Spacer(Modifier.height(10.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = ApogeeColors.Caution)
@@ -98,6 +90,7 @@ fun ProgramScreen(
             when (tab) {
                 0 -> TreeTab(state, tree) { id -> note = onUnlock(id) }
                 1 -> FeatsTab(state, pinned, onPin)
+                3 -> logbook?.let { BestsTab(it, remember { SolarSystem.defaultSystem() }) }
                 else -> WorldsTab(state, tree, firsts, me)
             }
         }
@@ -327,8 +320,28 @@ private fun Places(
 
 // --- pieces ----------------------------------------------------------------------
 
+/** A page's tabs, the open one lit. */
 @Composable
-private fun Heading(text: String) {
+internal fun TabRow(labels: List<String>, open: Int, onOpen: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((k, label) in labels.withIndex()) {
+            val on = k == open
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (on) ApogeeColors.Accent else ApogeeColors.SurfaceRaised)
+                    .padFocus(RoundedCornerShape(50), if (on) Color.White else ApogeeColors.Accent)
+                    .clickable { onOpen(k) }
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+            ) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (on) ApogeeColors.Surface else Color.White.alpha(ApogeeAlpha.BODY))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Heading(text: String) {
     Text(
         text.uppercase(),
         style = MaterialTheme.typography.labelSmall,
@@ -337,12 +350,14 @@ private fun Heading(text: String) {
     )
 }
 
+/** [stop] for one with nothing to press, so a controller can still get to it and scroll the page. */
 @Composable
-private fun Card(highlight: Boolean, content: @Composable () -> Unit) {
+internal fun Card(highlight: Boolean, stop: Boolean = false, content: @Composable () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
+            .then(if (stop) Modifier.padFocus(RoundedCornerShape(Dimens.CornerPanel)).focusable() else Modifier)
             .clip(RoundedCornerShape(Dimens.CornerPanel))
             .background(ApogeeColors.SurfaceRaised.alpha(0.85f))
             .then(if (highlight) Modifier.border(1.dp, ApogeeColors.Accent.alpha(0.7f), RoundedCornerShape(Dimens.CornerPanel)) else Modifier)
