@@ -73,6 +73,7 @@ fun RoundStageButton(
     val fraction = current?.fuelFraction
     Box(
         modifier
+            .pointedAt(com.rm.apogee.game.tutorial.Control.STAGE)
             .size(size)
             .clip(CircleShape)
             .clickable(onClick = onStage),
@@ -137,7 +138,7 @@ fun StageTab(
                 color = Color.White.alpha(ApogeeAlpha.SECONDARY),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 90.dp),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 90.dp),
             )
             if (waiting.size > 1) {
                 Spacer(Modifier.width(5.dp))

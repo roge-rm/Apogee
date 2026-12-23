@@ -42,13 +42,15 @@ import com.rm.apogee.core.career.WorldFirst
 import com.rm.apogee.core.orbit.SolarSystem
 import com.rm.apogee.core.part.StockParts
 import com.rm.apogee.ui.components.Backdrop
+import com.rm.apogee.ui.components.NextFeatsPanel
+import com.rm.apogee.ui.components.PinButton
+import com.rm.apogee.ui.components.medalLine
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
 import com.rm.apogee.platform.format
-import com.rm.apogee.core.math.Math
 
 /** A career's program: insight to spend on the tech tree, feats and grades, and worlds visited. */
 @Composable
@@ -60,6 +62,9 @@ fun ProgramScreen(
     /** Unlocks a node. Null if it worked, or the reason it didn't. */
     onUnlock: (String) -> String?,
     tree: TechTree = TechTree.stock,
+    /** The feat pinned as this career's goal, and how to pin another, or none with null. */
+    pinned: Feat? = null,
+    onPin: (Feat?) -> Unit = {},
     /** Back to the Play screen, or to the flight it was opened over. */
     onClose: (() -> Unit)? = null,
 ) {
@@ -68,6 +73,8 @@ fun ProgramScreen(
     Backdrop(maxContentWidth = Dimens.PanelContentMaxWidth, title = "Program", onBack = onClose) { content ->
         Column(content, horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${state.insight} insight to spend", style = TelemetryTextStyle, color = ApogeeColors.Accent)
+            Spacer(Modifier.height(10.dp))
+            NextFeatsPanel(state, tree, pinned, onPin)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((k, label) in listOf("Tree", "Feats", "Worlds").withIndex()) {
@@ -90,7 +97,7 @@ fun ProgramScreen(
             Spacer(Modifier.height(14.dp))
             when (tab) {
                 0 -> TreeTab(state, tree) { id -> note = onUnlock(id) }
-                1 -> FeatsTab(state)
+                1 -> FeatsTab(state, pinned, onPin)
                 else -> WorldsTab(state, tree, firsts, me)
             }
         }
@@ -176,7 +183,7 @@ private fun roman(n: Int) = listOf("", "I", "II", "III", "IV", "V").getOrElse(n)
 // --- feats -----------------------------------------------------------------------
 
 @Composable
-private fun FeatsTab(state: CareerState) {
+private fun FeatsTab(state: CareerState, pinned: Feat?, onPin: (Feat?) -> Unit) {
     for (branch in com.rm.apogee.core.career.Branch.entries) {
         val feats = Feat.entries.filter { it.branch == branch }
         if (feats.isEmpty()) continue
@@ -186,6 +193,7 @@ private fun FeatsTab(state: CareerState) {
             Card(highlight = false) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(feat.title, style = MaterialTheme.typography.titleSmall, color = Color.White, modifier = Modifier.weight(1f))
+                    if (grade == null) PinButton(feat, feat == pinned, onPin)
                     Text(
                         when {
                             grade == null -> "—"
@@ -203,12 +211,10 @@ private fun FeatsTab(state: CareerState) {
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(feat.what, style = MaterialTheme.typography.bodySmall, color = Color.White.alpha(ApogeeAlpha.BODY))
-                val metric = feat.metric
-                if (metric != null) {
+                if (feat.graded) {
                     Spacer(Modifier.height(4.dp))
-                    val word = if (metric.lowerIsBetter) "under" else "over"
                     Text(
-                        "Silver: ${metric.label} $word ${fmt(feat.silver)} ${metric.unit} · Gold: $word ${fmt(feat.gold)} ${metric.unit}",
+                        "Silver: ${medalLine(feat, Grade.SILVER)} · Gold: ${medalLine(feat, Grade.GOLD).removePrefix("${feat.metric?.label} ")}",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.alpha(ApogeeAlpha.SECONDARY),
                     )
@@ -224,8 +230,6 @@ private fun FeatsTab(state: CareerState) {
         }
     }
 }
-
-private fun fmt(x: Double) = if (x == Math.floor(x)) "%.0f".format(x) else "%.1f".format(x)
 
 // --- worlds ----------------------------------------------------------------------
 

@@ -133,6 +133,37 @@ class PadInputTest {
     }
 
     @Test
+    fun `X tapped is SAS, and held is its list`() {
+        frame()
+        press(PadButton.X, true)
+        frame()
+        press(PadButton.X, false)
+        frame()
+        assertEquals(listOf(PadAction.SAS), target.actions)
+        target.actions.clear()
+        press(PadButton.X, true)
+        repeat(8) { frame(millis = 100) }
+        press(PadButton.X, false)
+        frame()
+        assertEquals(listOf(PadAction.SAS_LIST), target.actions)
+    }
+
+    @Test
+    fun `the press that closes a menu does nothing in flight`() {
+        config = config.copy(holdToStage = false)
+        frame()
+        frame(PadMode.MENU)
+        press(PadButton.A, true)
+        frame()
+        frame()
+        assertTrue(target.actions.isEmpty())
+        press(PadButton.A, false)
+        press(PadButton.A, true)
+        frame()
+        assertEquals(listOf(PadAction.STAGE), target.actions)
+    }
+
+    @Test
     fun `A has to be held a moment to stage, and a tap doesn't`() {
         frame()
         press(PadButton.A, true)
@@ -172,7 +203,9 @@ class PadInputTest {
         press(PadButton.Y, true)
         press(PadButton.Y, false)
         frame()
-        assertEquals(listOf(PadAction.SAS, PadAction.MAP), target.actions)
+        // SAS waits for the button to come up, as holding it opens its list.
+        assertEquals(setOf(PadAction.SAS, PadAction.MAP), target.actions.toSet())
+        assertEquals(2, target.actions.size)
     }
 
     @Test

@@ -64,7 +64,7 @@ RUN set -eu; \
 
 # A static busybox, only for the healthcheck.
 #
-# Distroless has no shell and no coreutils, so `test -S` has nothing to run. One
+# Distroless has no shell and no coreutils, so `test -f` has nothing to run. One
 # static binary is about 1MB and buys a healthcheck that means something, and,
 # when a server misbehaves at 3am, a way in with `docker exec ... sh`.
 FROM busybox:stable-musl AS busybox
@@ -98,10 +98,10 @@ EXPOSE 45678/tcp
 
 USER 10002:10002
 
-# The control socket only exists once the server is actually serving, which
-# makes it a better sign of life than the process being up.
+# This file is only there while the world is being played, which makes it a
+# better sign of life than the process or the control socket being up.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=45s \
-    CMD ["/bin/busybox", "test", "-S", "/run/apogee/control.sock"]
+    CMD ["/bin/busybox", "test", "-f", "/run/apogee/ready"]
 
 # Java is run directly instead of through Gradle's start script, which is a
 # shell script and has nothing to run it here. `lib/*` is a classpath wildcard

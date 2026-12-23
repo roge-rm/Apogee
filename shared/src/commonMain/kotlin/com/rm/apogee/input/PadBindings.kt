@@ -69,7 +69,9 @@ enum class PadAction(val id: String, val label: String, val group: PadGroup, val
     THROTTLE_CUT("throttle-cut", "Cut the throttle", PadGroup.FLYING),
     ROLL_LEFT("roll-left", "Roll left", PadGroup.FLYING, held = true),
     ROLL_RIGHT("roll-right", "Roll right", PadGroup.FLYING, held = true),
-    SAS("sas", "SAS on or off", PadGroup.FLYING),
+    /** Held for half a second, [SAS_LIST] instead. See [PadInput]. */
+    SAS("sas", "SAS on or off, held for its list", PadGroup.FLYING),
+    SAS_LIST("sas-list", "What SAS holds", PadGroup.FLYING),
     RCS("rcs", "Thrusters on or off", PadGroup.FLYING),
     STICK_MODE("stick-mode", "Stick turns or slides", PadGroup.FLYING),
     STEERING("steering", "Steer by nose or screen", PadGroup.FLYING),
@@ -99,6 +101,7 @@ enum class PadAction(val id: String, val label: String, val group: PadGroup, val
     ZOOM_OUT("zoom-out", "Zoom out", PadGroup.VIEW, held = true),
     WARP_FASTER("warp-faster", "Time faster", PadGroup.VIEW),
     WARP_SLOWER("warp-slower", "Time slower", PadGroup.VIEW),
+    WARP_NORMAL("warp-normal", "Time back to normal", PadGroup.VIEW),
     FLIGHT_MENU("menu", "Flight menu", PadGroup.VIEW),
 
     JUMP("jump", "Jump", PadGroup.ON_FOOT),
@@ -125,6 +128,9 @@ class PadBindings private constructor(
     private val sticks: Map<PadLayer, Map<PadStick, StickUse>>,
 ) {
     fun action(layer: PadLayer, button: PadButton): PadAction = buttons[layer]?.get(button) ?: PadAction.NONE
+
+    /** The button that does [action], if one does. */
+    fun buttonFor(layer: PadLayer, action: PadAction): PadButton? = PadButton.entries.firstOrNull { action(layer, it) == action }
 
     fun stick(layer: PadLayer, stick: PadStick): StickUse = sticks[layer]?.get(stick) ?: StickUse.NOTHING
 
@@ -155,7 +161,7 @@ class PadBindings private constructor(
     companion object {
         /**
          * The Retroid Pocket Mini V2 layout, and the default: left stick steers, right looks,
-         * triggers throttle, shoulders roll, A stages, B brakes, X is SAS, Y the map, D-pad zooms
+         * triggers throttle, shoulders roll, A stages, B brakes, X is SAS (held, its list), Y the map, D-pad zooms
          * and warps, stick clicks are thrusters and camera mode, Select gear and legs (held,
          * lights), Start the flight menu. On foot, A jumps, B grabs a ladder, X boards and Select plants a flag.
          */

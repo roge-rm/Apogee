@@ -23,13 +23,17 @@ class FlightStripTest {
         moonWindow: Double = Double.NaN,
         destroyed: String? = null,
         depth: Double = 0.0,
+        craft: Boolean = false,
+        distance: Double = 1_500.0,
+        closing: Double = 0.0,
+        toHigh: Double = 600.0,
     ) = FlightTelemetry(
         altitude = altitude, heightAboveGround = agl, surfaceSpeed = srf, orbitalSpeed = 2_200.0,
-        apoapsisAltitude = 120_000.0, periapsisAltitude = 95_000.0, timeToApoapsis = 600.0,
+        apoapsisAltitude = 120_000.0, periapsisAltitude = 95_000.0, timeToApoapsis = toHigh,
         throttle = 0.0, stage = 0, inOrbit = inOrbit, craftName = "Test", dynamicPressure = q,
         rotation = Quat.identity(), up = Vec3.unitY(), prograde = null,
         inAir = inAir, windSpeed = wind, windFrom = windFrom, lunaWindow = moonWindow, moonName = if (moonWindow.isNaN()) "" else "Luna",
-        targetName = target, targetDistance = 1_500.0, destroyed = destroyed,
+        targetName = target, targetDistance = distance, targetIsCraft = craft, closingSpeed = closing, destroyed = destroyed,
         depth = depth, belowFloor = if (depth > 0.0) 600.0 else Double.NaN,
     )
 
@@ -95,6 +99,20 @@ class FlightStripTest {
         val climbing = stripFields(telemetry(altitude = 9_000.0, agl = 8_000.0, srf = 400.0, inAir = true, q = 40_000.0))
         assertEquals("Q", climbing.first().label)
         assertEquals(ApogeeColors.Danger, climbing.first().colour)
+    }
+
+    @Test
+    fun `near a craft targeted, how fast it's closing takes the place of the time to the high point`() {
+        fun near(distance: Double = 1_500.0, craft: Boolean = true, closing: Double = 8.24, toHigh: Double = 600.0) =
+            stripFields(telemetry(altitude = 100_000.0, agl = 100_000.0, srf = 2_000.0, inOrbit = true, target = "Dock Probe", craft = craft, distance = distance, closing = closing, toHigh = toHigh))
+        assertEquals(listOf("AP", "PE", "CLS", "DST"), near().map { it.label })
+        assertEquals("8.2", near()[2].value)
+        assertEquals("going away", "\u221212.0", near(closing = -12.0)[2].value)
+        assertEquals("the same numbers with no time to show", listOf("AP", "PE", "CLS", "DST"), near(toHigh = Double.NaN).map { it.label })
+        assertEquals("far off", listOf("AP", "PE", "T-AP", "DST"), near(distance = 20_000.0).map { it.label })
+        assertEquals("a world", listOf("AP", "PE", "T-AP", "DST"), near(craft = false).map { it.label })
+        // No longer than the time it's in place of, so the strip gets no wider.
+        assertTrue(near(closing = -2_345.67)[2].value.length <= "99:59:59".length)
     }
 
     @Test

@@ -195,6 +195,147 @@ class FlightHistoryTest {
         for (stage in dropped) assertNull(stage.log)
     }
 
+    @Test
+    fun `a load set down by a clamp has a log of its own and earns`() {
+        val world = careerWorld()
+        val truck = world.spawnFor(Command.SpawnCraft(StockCraft.baseCoreHauler(catalog), "cape"), "p1")
+        run(world, 4.0)
+        truck.log!!.landedOn.add("rubra")
+        val had = world.vessels.map { it.id }
+        world.stage(truck)
+        val load = world.vessels.single { it.id !in had }
+        assertEquals("p1", load.owner)
+        assertEquals(listOf("rubra"), load.log!!.landedOn)
+        assertEquals(load.defs.size, load.log!!.parts)
+        load.log!!.landedOn.clear()
+        assertEquals("not shared", listOf("rubra"), truck.log!!.landedOn)
+        // Down on Luna by itself, with someone in it.
+        world.assignOwner(load, "p1")
+        putOver(world, load, "luna-mare", 1.0)
+        load.log!!.airborne = true
+        load.log!!.resting = false
+        run(world, 20.0)
+        assertTrue(world.program!!.careerOf("p1").visited("luna", Visit.LAND))
+    }
+
+    @Test
+    fun `a load with no controls has no log`() {
+        val world = careerWorld()
+        val truck = world.spawnFor(Command.SpawnCraft(StockCraft.moduleHauler(catalog), "cape"), "p1")
+        run(world, 4.0)
+        val had = world.vessels.map { it.id }
+        world.stage(truck)
+        assertNull(world.vessels.single { it.id !in had }.log)
+    }
+
+    // --- rendezvous ------------------------------------------------------------------------------
+
+    private fun met(world: World, owner: String = "p1") = Feat.RENDEZVOUS.id in feats(world, owner)
+
+    /** Puts [craft] [metres] along from [other], drifting with it. */
+    private fun putBeside(craft: Vessel, other: Vessel, metres: Double) {
+        craft.body.position.setTo(other.body.position).addInPlace(Vec3(0.0, metres, 0.0))
+        craft.body.linearVelocity.setTo(other.body.linearVelocity)
+        craft.body.angularVelocity.setZero()
+    }
+
+    @Test
+    fun `craft that were one only rendezvous once they've been apart, saves included`() {
+        var world = careerWorld()
+        val station = dock(world, orbiting(world, StockCraft.portTug(catalog)), orbiting(world, StockCraft.portTug(catalog), 30.0))
+        val pieceId = undock(world, station).id
+        run(world, 1.0)
+        assertFalse("just undocked", met(world))
+        world = reload(world)
+        var piece = world.vessel(pieceId)!!
+        putBeside(piece, world.vessel(station.id)!!, 40.0)
+        run(world, 1.0)
+        assertFalse("after a load", met(world))
+        putBeside(piece, world.vessel(station.id)!!, 500.0)
+        run(world, 1.0)
+        putBeside(piece, world.vessel(station.id)!!, 40.0)
+        run(world, 1.0)
+        assertFalse("not far enough", met(world))
+        putBeside(piece, world.vessel(station.id)!!, Program.APART_RANGE + 100.0)
+        run(world, 1.0)
+        world = reload(world)
+        piece = world.vessel(pieceId)!!
+        assertTrue(piece.log!!.partedFrom.isEmpty() && world.vessel(station.id)!!.log!!.partedFrom.isEmpty())
+        putBeside(piece, world.vessel(station.id)!!, 40.0)
+        run(world, 1.0)
+        assertTrue("been apart and back", met(world))
+    }
+
+    @Test
+    fun `a piece of a piece is no rendezvous with the first, and a third craft is`() {
+        val world = careerWorld()
+        val a = orbiting(world, StockCraft.portTug(catalog))
+        val b = orbiting(world, StockCraft.portTug(catalog), 30.0)
+        val c = orbiting(world, StockCraft.portTug(catalog), 60.0)
+        fun small(craft: Vessel) = craft.defs.indices.first { craft.defs[it].id == "dock-port-small" }
+        val bc = world.dockPorts(b, small(b), c, small(c))!!
+        val all = world.dockPorts(a, ring(a), bc, ring(bc))!!
+        fun split(craft: Vessel, port: String): Vessel {
+            val had = world.vessels.map { it.id }
+            assertTrue(world.undock(craft, craft.design.parts.indexOfFirst { it.dockedTo >= 0 && it.partId == port }))
+            return world.vessels.single { it.id !in had }
+        }
+        val pair = split(all, "dock-port")
+        // Whichever still has the other joint comes apart again.
+        val double = listOf(all, pair).single { v -> v.design.parts.any { it.dockedTo >= 0 } }
+        val first = if (double === all) pair else all
+        val last = split(double, "dock-port-small")
+        putBeside(double, first, 5_000.0)
+        run(world, 1.0)
+        putBeside(last, first, 40.0)
+        run(world, 1.0)
+        assertFalse("${last.log!!.partedFrom}", met(world))
+        // Launched by itself, it counts straight away.
+        orbiting(world, StockCraft.portTug(catalog)).also { putBeside(it, first, 45.0); it.body.position.addInPlace(Vec3(0.0, 0.0, 30.0)) }
+        run(world, 1.0)
+        assertTrue(met(world))
+    }
+
+    @Test
+    fun `a piece someone else takes over is no rendezvous with what it came off`() {
+        val world = careerWorld()
+        val a = orbiting(world, StockCraft.portTug(catalog))
+        val station = dock(world, a, orbiting(world, StockCraft.portTug(catalog), 30.0))
+        val piece = undock(world, station)
+        // As one nobody owned yet, which starts a log when it's claimed.
+        piece.log = null
+        piece.owner = ""
+        world.assignOwner(piece, "p2")
+        assertEquals(listOf(station.id.raw), piece.log!!.partedFrom)
+        run(world, 1.0)
+        assertFalse(met(world))
+        assertFalse(met(world, "p2"))
+    }
+
+    @Test
+    fun `what it came apart from is forgotten once it's gone`() {
+        val world = careerWorld()
+        val station = dock(world, orbiting(world, StockCraft.portTug(catalog)), orbiting(world, StockCraft.portTug(catalog), 30.0))
+        val piece = undock(world, station)
+        assertEquals(listOf(piece.id.raw), station.log!!.partedFrom)
+        world.destroy(piece.id, "test")
+        run(world, 1.0)
+        assertTrue(station.log!!.partedFrom.isEmpty())
+    }
+
+    @Test
+    fun `craft launched apart rendezvous and then dock, as ever`() {
+        val world = careerWorld()
+        val a = orbiting(world, StockCraft.portTug(catalog))
+        val b = orbiting(world, StockCraft.portTug(catalog), 30.0)
+        run(world, 1.0)
+        assertTrue(met(world))
+        assertFalse(Feat.DOCK_ORBIT.id in feats(world))
+        dock(world, a, b)
+        run(world, 1.0)
+        assertTrue(Feat.DOCK_ORBIT.id in feats(world))
+    }
+
     // --- spacewalks -------------------------------------------------------------------------------
 
     @Test
@@ -265,7 +406,7 @@ class FlightHistoryTest {
         pod.log!!.landedOn.add("luna")
         val suit = stepOut(world, pod)
         fun strip(e: JsonElement): JsonElement = when (e) {
-            is JsonObject -> JsonObject(e.filterKeys { it != "stepped" && it != "guests" }.mapValues { strip(it.value) })
+            is JsonObject -> JsonObject(e.filterKeys { it != "stepped" && it != "guests" && it != "partedFrom" }.mapValues { strip(it.value) })
             is JsonArray -> JsonArray(e.map { strip(it) })
             else -> e
         }

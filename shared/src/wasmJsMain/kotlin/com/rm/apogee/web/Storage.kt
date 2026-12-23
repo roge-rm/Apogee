@@ -30,10 +30,16 @@ class StorageFolder(private val name: String) : Folder {
 
     override fun read(name: String): String? = localStorage.getItem(key(name))
 
-    /** One call, so it's all written or none of it: the old text stays if it won't fit. */
+    /** All written or none of it: the old text stays if it, or its time, won't fit. */
     override fun write(name: String, text: String) {
+        val before = localStorage.getItem(key(name))
         localStorage.setItem(key(name), text)
-        localStorage.setItem(TIMES + key(name).removePrefix(FILES), dateNow().toLong().toString())
+        try {
+            localStorage.setItem(TIMES + key(name).removePrefix(FILES), dateNow().toLong().toString())
+        } catch (full: Throwable) {
+            if (before == null) localStorage.removeItem(key(name)) else localStorage.setItem(key(name), before)
+            throw full
+        }
     }
 
     override fun delete(name: String): Boolean {

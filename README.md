@@ -108,12 +108,21 @@ Drag to look around, use the wheel to zoom, and right-drag to pan in the Vehicle
 | M | the map |
 | C | the camera: free, chase, cockpit or locked |
 | V | steer by the screen or by the craft's nose |
-| T | stability assist |
+| T | stability assist, held for what it holds |
 | R | thrusters |
 | B | brakes |
 | G | gear and legs |
 | F | flaps |
+| . and , | time faster and slower |
+| N | time back to normal |
+| L | lights |
+| 1, 2, 3 | action groups |
+| J | join to a dock |
+| H | hook the winch on, or let go |
+| K | wind the winch in, or hold |
 | Esc | back, or the flight menu |
+
+On foot, Space jumps, B boards and G grabs a ladder or lets go.
 
 ## Playing with a controller
 
@@ -127,7 +136,7 @@ You can use a gamepad on Android, on the desktop and in a browser, including a h
 | L1, R1 | roll |
 | A | stage (hold it a moment) |
 | B | brakes |
-| X | stability assist |
+| X | stability assist, held for what it holds |
 | Y | the map |
 | D-pad up and down | zoom |
 | D-pad left and right | time warp |

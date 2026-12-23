@@ -84,6 +84,11 @@ data class FlightLog(
      * come off it since. Empty if not known.
      */
     var stepped: List<Long> = emptyList(),
+    /**
+     * Craft it was one with, by id, until they've been [Program.APART_RANGE] from each other.
+     * Meeting one of them again before then is no rendezvous.
+     */
+    var partedFrom: List<Long> = emptyList(),
     /** Logs of other players' craft docked into this one, by owner, for when they undock. */
     var guests: MutableMap<String, FlightLog> = LinkedHashMap(),
 ) {

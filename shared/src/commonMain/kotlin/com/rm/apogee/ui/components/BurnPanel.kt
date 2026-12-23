@@ -3,9 +3,12 @@ package com.rm.apogee.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,8 +18,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,10 +37,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import com.rm.apogee.game.GameSession
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
@@ -82,13 +93,15 @@ fun BurnPanel(
     /** On the map, whether the path shown is one to plan burns on, or a course over the ground. */
     plannable: Boolean = true,
     selection: com.rm.apogee.game.MapSelection = com.rm.apogee.game.MapSelection(),
+    /** On the map, under the rest where there's room. */
+    under: @Composable () -> Unit = {},
 ) {
     Column(modifier, horizontalAlignment = align, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (mapMode) {
             window?.let { WindowChip(it) }
             when {
                 selection.selected != null || selection.choices.isNotEmpty() -> MapSelectionPanel(selection, actions)
-                burn != null -> BurnEditor(burn, actions)
+                burn != null -> BurnEditor(burn, actions, Modifier.weight(1f, fill = false), under)
                 plannable -> Hint("Tap to select · choose an action")
                 else -> Hint("A dot a minute")
             }
@@ -97,20 +110,28 @@ fun BurnPanel(
             landing?.takeIf { it.impactIn in 0.0..LANDING_SHOWN }?.let { LandingChip(it, actions) }
         }
         if (note.isNotEmpty() && note != "Landed") Hint(note)
+        if (mapMode && (burn == null || selection.selected != null || selection.choices.isNotEmpty())) under()
     }
 }
 
 private const val LANDING_SHOWN = 600.0
 
 @Composable
-private fun Card(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun Card(
+    gap: Dp = 6.dp,
+    /** Over other controls, so they don't read through it. */
+    heavy: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
     Column(
         Modifier
             .clip(RoundedCornerShape(Dimens.CornerTight))
-            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .background(if (heavy) Color.Black.alpha(0.9f) else Color.Black.alpha(ApogeeAlpha.SCRIM))
+            // Keeps its touches from what's under it.
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(gap),
     ) { content() }
 }
 
@@ -127,62 +148,172 @@ private fun Hint(text: String) {
     )
 }
 
+/** How the open burn panel is laid out: one column, the buttons beside the rest, or three columns. */
+private enum class BurnShape { TALL, BESIDE, WIDE }
+
+/**
+ * The next burn's panel. It's laid out for the room it's given: the first line and the buttons
+ * always show, and what's between them scrolls if even the lowest layout is too tall. [under] goes
+ * below it, once it's folded if there's no room before.
+ */
 @Composable
-private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions) {
+private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modifier: Modifier = Modifier, under: @Composable () -> Unit = {}) {
     // A tap folds it to its first line.
     var open by remember { mutableStateOf(true) }
-    Card {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { open = !open }) {
-            Text("BURN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BURN_BLUE)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "${countdown(burn.startsIn)} · Δv ${burn.burn.deltaV.roundToInt()} m/s · ${duration(burn.duration)}",
-                style = TelemetryTextStyle, color = Color.White, maxLines = 1,
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelMedium, color = Color.White.alpha(ApogeeAlpha.SECONDARY))
+    BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
+        // By the text's size alone, so a line coming or going under a slider doesn't move it.
+        val scale = LocalDensity.current.fontScale
+        val row = 14.dp + 16.dp * scale
+        val text = 19.dp * scale
+        val top = 16.dp + text
+        val tall = top + row * 5 + text * 2 + 42.dp
+        val beside = top + row * 4 + text * 2 + 24.dp
+        val wide = top + maxOf(row * 3 + 12.dp, row * 2 + text * 3 + 20.dp)
+        val shape = when {
+            maxHeight >= tall -> BurnShape.TALL
+            // Too low for the buttons one over the other, so they go in a row under the rest.
+            maxHeight < top + row * 3 + 12.dp -> BurnShape.TALL
+            maxHeight < beside && maxWidth >= WIDE_BURN * scale -> BurnShape.WIDE
+            else -> BurnShape.BESIDE
         }
-        if (!open) return@Card
-        Axis("PRO", ApogeeColors.Prograde, burn.burn.prograde, { actions.onNudge(it, 0.0, 0.0) }, actions.onEdited)
-        Axis("NRM", NORMAL_PURPLE, burn.burn.normal, { actions.onNudge(0.0, it, 0.0) }, actions.onEdited)
-        Axis("RAD", RADIAL_CYAN, burn.burn.radial, { actions.onNudge(0.0, 0.0, it) }, actions.onEdited)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("TIME", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SECONDARY))
-            for (s in listOf(-60.0, -10.0, 10.0, 60.0)) {
-                SmallButton(if (s < 0) "−${(-s).roundToInt()}s" else "+${s.roundToInt()}s") { actions.onShift(s); actions.onEdited() }
+        val needs = when (shape) { BurnShape.TALL -> tall; BurnShape.BESIDE -> beside; BurnShape.WIDE -> wide }
+        val scrolls = maxHeight < needs
+        val spare = maxHeight >= needs + text + 20.dp
+        val gap = if (shape == BurnShape.TALL && !scrolls) 6.dp else 4.dp
+        val slider = (maxWidth - (if (shape == BurnShape.TALL) 190.dp else if (shape == BurnShape.BESIDE) 285.dp else 440.dp) * scale).coerceIn(60.dp, 120.dp)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Card(gap, heavy = true) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { open = !open }) {
+                    Text("BURN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BURN_BLUE)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${countdown(burn.startsIn)} · Δv ${burn.burn.deltaV.roundToInt()} m/s · ${duration(burn.duration)}",
+                        style = TelemetryTextStyle, color = Color.White, maxLines = 1,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelMedium, color = Color.White.alpha(ApogeeAlpha.SECONDARY))
+                }
+                if (!open) return@Card
+                val scroll = rememberScrollState()
+                BurnLayout(
+                    shape, gap,
+                    scrolling = Modifier.verticalScrollbar(scroll).verticalScroll(scroll).padding(end = if (scrolls) 10.dp else 0.dp),
+                    axes = {
+                        Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                            Axis("PRO", ApogeeColors.Prograde, burn.burn.prograde, slider, { actions.onNudge(it, 0.0, 0.0) }, actions.onEdited)
+                            Axis("NRM", NORMAL_PURPLE, burn.burn.normal, slider, { actions.onNudge(0.0, it, 0.0) }, actions.onEdited)
+                            Axis("RAD", RADIAL_CYAN, burn.burn.radial, slider, { actions.onNudge(0.0, 0.0, it) }, actions.onEdited)
+                        }
+                    },
+                    time = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("TIME", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SECONDARY), maxLines = 1)
+                            val shift: @Composable (Double) -> Unit = { s ->
+                                SmallButton(if (s < 0) "−${(-s).roundToInt()}s" else "+${s.roundToInt()}s") { actions.onShift(s); actions.onEdited() }
+                            }
+                            if (shape == BurnShape.WIDE) {
+                                Column(verticalArrangement = Arrangement.spacedBy(gap)) { shift(-60.0); shift(60.0) }
+                                Column(verticalArrangement = Arrangement.spacedBy(gap)) { shift(-10.0); shift(10.0) }
+                            } else for (s in SHIFTS) shift(s)
+                        }
+                    },
+                    after = {
+                        val line = @Composable { words: String, colour: Color ->
+                            Text(words, style = TelemetryTextStyle, color = colour, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(horizontalAlignment = if (shape == BurnShape.WIDE) Alignment.Start else Alignment.End, verticalArrangement = Arrangement.spacedBy(gap)) {
+                            if (shape == BurnShape.WIDE) after(burn).split(" · ").forEach { line(it, ApogeeColors.Data) } else line(after(burn), ApogeeColors.Data)
+                            burn.passes?.let { line(if (shape == BurnShape.WIDE) "${distance(burn.passesAt)} · $it" else "$it · passes at ${distance(burn.passesAt)}", MOON_GREY) }
+                        }
+                    },
+                    actions = {
+                        val buttons = @Composable { each: Modifier ->
+                            SmallButton("DELETE", ApogeeColors.Caution, each) { actions.onDelete() }
+                            if (burn.startsIn > 60.0) SmallButton("WARP TO", modifier = each) { actions.onWarpTo() }
+                            if (burn.canAuto) SmallButton(if (burn.auto) "AUTO ✓" else "AUTO", if (burn.auto) BURN_BLUE else Color.White, each) { actions.onAutoBurn(!burn.auto) }
+                        }
+                        if (shape == BurnShape.TALL) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { buttons(Modifier) }
+                        else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(gap)) { buttons(Modifier.fillMaxWidth()) }
+                    },
+                )
             }
-        }
-        Text(after(burn), style = TelemetryTextStyle, color = ApogeeColors.Data, maxLines = 1)
-        burn.meets?.let { moon ->
-            Text("$moon · passes at ${distance(burn.meetsAt)}", style = TelemetryTextStyle, color = MOON_GREY, maxLines = 1)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SmallButton("DELETE", ApogeeColors.Caution) { actions.onDelete() }
-            if (burn.startsIn > 60.0) SmallButton("WARP TO") { actions.onWarpTo() }
-            if (burn.canAuto) SmallButton(if (burn.auto) "AUTO ✓" else "AUTO", if (burn.auto) BURN_BLUE else Color.White) { actions.onAutoBurn(!burn.auto) }
+            if (!open || spare) under()
         }
     }
 }
 
+/** The open panel under its first line: the scrolling part, and the buttons under or beside it. */
+@Composable
+private fun BurnLayout(
+    shape: BurnShape, gap: Dp, scrolling: Modifier,
+    axes: @Composable () -> Unit, time: @Composable () -> Unit, after: @Composable () -> Unit, actions: @Composable () -> Unit,
+) {
+    // The sliders keep their place in the tree in every shape, so a change of shape doesn't let go of one.
+    val body: @Composable () -> Unit = {
+        Box(scrolling) {
+            Layout(contents = listOf(axes, time, after)) { groups, limits ->
+                val loose = limits.copy(minWidth = 0, minHeight = 0)
+                val a = groups[0].single().measure(loose)
+                val t = groups[1].single().measure(loose)
+                // In three columns a long name gives way.
+                val e = groups[2].single().measure(if (shape == BurnShape.WIDE) loose.offset(horizontal = -a.width - COLUMNS.roundToPx()) else loose)
+                val space = gap.roundToPx()
+                val under = t.height + if (e.height > 0) space + e.height else 0
+                if (shape == BurnShape.WIDE) {
+                    val x = a.width + COLUMNS.roundToPx()
+                    layout(x + maxOf(t.width, e.width), maxOf(a.height, under)) {
+                        a.place(0, 0); t.place(x, 0); e.place(x, t.height + space)
+                    }
+                } else {
+                    val w = maxOf(a.width, t.width, e.width)
+                    layout(w, a.height + space + under) {
+                        a.place(w - a.width, 0); t.place(w - t.width, a.height + space); e.place(w - e.width, a.height + t.height + space * 2)
+                    }
+                }
+            }
+        }
+    }
+    Layout(contents = listOf(body, actions)) { groups, limits ->
+        val loose = limits.copy(minWidth = 0, minHeight = 0)
+        val buttons = groups[1].single().measure(loose)
+        val tall = shape == BurnShape.TALL
+        val space = (if (tall) gap else COLUMNS).roundToPx()
+        val rest = groups[0].single().measure(if (tall) loose.offset(vertical = -buttons.height - space) else loose.offset(horizontal = -buttons.width - space))
+        if (tall) {
+            val w = maxOf(rest.width, buttons.width)
+            layout(w, rest.height + space + buttons.height) { rest.place(w - rest.width, 0); buttons.place(w - buttons.width, rest.height + space) }
+        } else {
+            layout(rest.width + space + buttons.width, maxOf(rest.height, buttons.height)) { rest.place(0, 0); buttons.place(rest.width + space, 0) }
+        }
+    }
+}
+
+private val SHIFTS = listOf(-60.0, -10.0, 10.0, 60.0)
+
+/** Between the panel's columns, and how wide it is with three of them. */
+private val COLUMNS = 12.dp
+private val WIDE_BURN = 520.dp
+
 /** One axis of the burn: a spring-back rate slider and a nudge each way. */
 @Composable
-private fun Axis(label: String, colour: Color, value: Double, onChange: (Double) -> Unit, onDone: () -> Unit) {
+private fun Axis(label: String, colour: Color, value: Double, slider: Dp, onChange: (Double) -> Unit, onDone: () -> Unit) {
+    val scale = LocalDensity.current.fontScale
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colour, modifier = Modifier.width(30.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1, modifier = Modifier.width(30.dp * scale))
         SmallButton("−") { onChange(-1.0); onDone() }
-        RateSlider(colour, onChange, onDone)
+        RateSlider(colour, slider, onChange, onDone)
         SmallButton("+") { onChange(1.0); onDone() }
         Text(
             "${if (value >= 0) "+" else "−"}${abs(value).roundToInt()}",
             style = TelemetryTextStyle, color = colour, maxLines = 1,
-            modifier = Modifier.width(52.dp),
+            modifier = Modifier.width(52.dp * scale),
         )
     }
 }
 
 /** Held off centre, it changes the burn, faster towards the ends. Springs back on release. */
 @Composable
-private fun RateSlider(colour: Color, onChange: (Double) -> Unit, onDone: () -> Unit) {
+private fun RateSlider(colour: Color, width: Dp, onChange: (Double) -> Unit, onDone: () -> Unit) {
     var widthPx by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableFloatStateOf(0f) }
     var held by remember { mutableStateOf(false) }
@@ -198,7 +329,7 @@ private fun RateSlider(colour: Color, onChange: (Double) -> Unit, onDone: () -> 
     }
     Box(
         Modifier
-            .width(120.dp)
+            .width(width)
             .height(28.dp)
             .onSizeChanged { widthPx = it.width.toFloat() }
             .clip(RoundedCornerShape(14.dp))
@@ -312,14 +443,15 @@ private fun LandingChip(landing: GameSession.LandingReadout, actions: BurnAction
 }
 
 @Composable
-private fun SmallButton(text: String, colour: Color = Color.White, onTap: () -> Unit) {
+private fun SmallButton(text: String, colour: Color = Color.White, modifier: Modifier = Modifier, onTap: () -> Unit) {
     Text(
         text,
         style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.Bold,
         color = colour,
         maxLines = 1,
-        modifier = Modifier
+        textAlign = TextAlign.Center,
+        modifier = modifier
             .clip(RoundedCornerShape(Dimens.CornerTight))
             .background(Color.White.alpha(ApogeeAlpha.CONTROL_FILL))
             .clickable(onClick = onTap)

@@ -36,6 +36,7 @@ class ControlServer(
         fun saveNow(): Map<String, JsonElement>
         fun broadcast(text: String)
         fun kick(playerName: String): Boolean
+        /** Called once the reply has been sent. */
         fun requestStop()
     }
 
@@ -77,16 +78,23 @@ class ControlServer(
         val writer = Channels.newWriter(client, Charsets.UTF_8)
 
         val line = reader.readLine() ?: return
-        val reply = runCatching { dispatch(line) }.getOrElse { failure ->
+        var stopping = false
+        val reply = runCatching { dispatch(line) { stopping = true } }.getOrElse { failure ->
             // A bad request answers with an error and doesn't take the channel down.
             error(failure.message ?: failure::class.simpleName ?: "unknown error")
         }
-        writer.write(reply)
-        writer.write("\n")
-        writer.flush()
+        try {
+            writer.write(reply)
+            writer.write("\n")
+            writer.flush()
+        } finally {
+            // After the reply, since stopping can end the process at once.
+            if (stopping) handler.requestStop()
+        }
     }
 
-    private fun dispatch(line: String): String {
+    /** Does what [line] asks and gives the reply. A stop goes to [onStop], for after the reply. */
+    private fun dispatch(line: String, onStop: () -> Unit): String {
         val parts = line.split('\t').map { unescape(it) }
         return when (val command = parts.firstOrNull()?.lowercase()) {
             "status" -> ok(handler.status())
@@ -143,7 +151,7 @@ class ControlServer(
             }
 
             "stop" -> {
-                handler.requestStop()
+                onStop()
                 ok(mapOf("stopping" to JsonPrimitive(true)))
             }
 

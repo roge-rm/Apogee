@@ -36,6 +36,12 @@ actual class AtomicReference<T> actual constructor(initial: T) {
     actual fun compareAndSet(expected: T, value: T): Boolean = this.value.compareAndSet(expected, value)
 }
 
+actual class Latch actual constructor() {
+    private val latch = java.util.concurrent.CountDownLatch(1)
+    actual fun open() = latch.countDown()
+    actual fun await(millis: Long) { latch.await(millis, java.util.concurrent.TimeUnit.MILLISECONDS) }
+}
+
 actual class SplittableRandom actual constructor(seed: Long) {
     private val random = java.util.SplittableRandom(seed)
     actual fun nextDouble(): Double = random.nextDouble()

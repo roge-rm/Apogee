@@ -3,6 +3,7 @@ package com.rm.apogee.core.career
 import com.rm.apogee.core.craft.CraftDesign
 import com.rm.apogee.core.craft.CraftOrientation
 import com.rm.apogee.core.craft.Vessel
+import com.rm.apogee.core.craft.VesselId
 import com.rm.apogee.core.math.Vec3
 import com.rm.apogee.core.orbit.CelestialBody
 import com.rm.apogee.core.orbit.SolarSystem
@@ -114,6 +115,18 @@ class Program(val tree: TechTree = TechTree.stock) {
 
     // --- watching ----------------------------------------------------------------
 
+    /**
+     * [vessel] has an owner and no log, so it starts one. If it came off another craft, it still
+     * counts as parted from that one and whatever else did.
+     */
+    fun claimed(world: World, vessel: Vessel) {
+        launched(vessel)
+        vessel.log?.partedFrom = world.vessels
+            .filter { it.log?.partedFrom?.contains(vessel.id.raw) == true }
+            .flatMap { it.log!!.partedFrom + it.id.raw }
+            .distinct().filter { it != vessel.id.raw }
+    }
+
     /** A craft launched by [vessel]'s owner, which starts its log. */
     fun launched(vessel: Vessel) {
         vessel.log = FlightLog(
@@ -137,6 +150,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         for (suit in world.vessels) {
             val log = suit.log ?: continue
             if (absorbed.id.raw in log.stepped && keeper.id.raw !in log.stepped) log.stepped += keeper.id.raw
+            if (absorbed.id.raw in log.partedFrom) log.partedFrom = (log.partedFrom - absorbed.id.raw + keeper.id.raw).distinct() - suit.id.raw
         }
         val came = absorbed.log ?: return
         // A keeper that never had a log starts one in the same state.
@@ -147,14 +161,21 @@ class Program(val tree: TechTree = TechTree.stock) {
         }
         add(absorbed.owner, came)
         for ((owner, guest) in came.guests) add(owner, guest)
+        for (guest in log.guests.values) guest.partedFrom = emptyList()
+        log.partedFrom = (log.partedFrom + came.partedFrom).distinct() - keeper.id.raw - absorbed.id.raw
     }
 
     /**
      * [piece] undocked from [vessel] and has its owner back. It takes a copy of the flight so far,
      * or its own log from before it docked if it's another player's. With no controls it gets none.
+     * A load set down by a clamp goes the same way.
      */
     fun undocked(world: World, vessel: Vessel, piece: Vessel) {
+        giveLog(world, vessel, piece)
         cameOff(world, vessel, piece)
+    }
+
+    private fun giveLog(world: World, vessel: Vessel, piece: Vessel) {
         val log = vessel.log ?: return
         if (!world.isDebris(piece)) {
             fun logOf(owner: String) = (if (owner == vessel.owner) log else log.guests[owner])?.duplicate()?.also { it.guests.clear() }
@@ -180,11 +201,40 @@ class Program(val tree: TechTree = TechTree.stock) {
         log.guests.keys.retainAll(world.ownersOf(vessel))
     }
 
-    /** [piece] came off [vessel], so for anyone who stepped out of that it's the same craft. */
+    /**
+     * [piece] came off [vessel], so for anyone who stepped out of that it's the same craft, and it's
+     * no rendezvous for either, or for anything else that came off them, until they've been apart.
+     */
     fun cameOff(world: World, vessel: Vessel, piece: Vessel) {
         for (suit in world.vessels) {
             val log = suit.log ?: continue
             if (vessel.id.raw in log.stepped) log.stepped += piece.id.raw
+        }
+        // Debris is never a rendezvous, and whatever takes it in later is a craft of its own.
+        if (world.isDebris(piece)) return
+        val before = world.vessels.filter { it !== piece && it !== vessel && parted(vessel, it) }
+        piece.log?.partedFrom = before.map { it.id.raw } + vessel.id.raw
+        for (other in before + vessel) {
+            val log = other.log ?: continue
+            // Only ones still about, so a base that's never looked at doesn't collect them.
+            log.partedFrom = log.partedFrom.filter { world.vessel(VesselId(it)) != null && it != piece.id.raw } + piece.id.raw
+        }
+    }
+
+    /** Whether [a] and [b] were one craft and haven't been properly apart since. Either may know. */
+    private fun parted(a: Vessel, b: Vessel): Boolean =
+        a.log?.partedFrom?.contains(b.id.raw) == true || b.log?.partedFrom?.contains(a.id.raw) == true
+
+    /** Lets go of each craft [vessel] came apart from once they've been [APART_RANGE] from each other, or it's gone. */
+    private fun forgetParted(world: World, vessel: Vessel, log: FlightLog) {
+        if (log.partedFrom.isEmpty()) return
+        log.partedFrom = log.partedFrom.filter { id ->
+            val other = world.vessel(VesselId(id)) ?: return@filter false
+            val near = other.referenceBodyId == vessel.referenceBodyId &&
+                // On different clocks the places don't compare, so it waits until they do.
+                (world.clockOf(other) != world.clockOf(vessel) || other.body.position.distanceTo(vessel.body.position) <= APART_RANGE)
+            if (!near) other.log?.let { it.partedFrom -= vessel.id.raw }
+            near
         }
     }
 
@@ -368,11 +418,12 @@ class Program(val tree: TechTree = TechTree.stock) {
             }
         }
 
+        forgetParted(world, vessel, log)
         // Rendezvous: in orbit, close and slow next to another craft. Nobody in a suit counts, either way.
         if (!suit && !grounded && inOrbit(world, vessel)) {
             for (other in world.vessels) {
                 if (other === vessel || other.referenceBodyId != vessel.referenceBodyId || world.isDebris(other) || isSuit(other)) continue
-                if (other.body.position.distanceTo(position) > RENDEZVOUS_RANGE) continue
+                if (other.body.position.distanceTo(position) > RENDEZVOUS_RANGE || parted(vessel, other)) continue
                 if (scratch2.setTo(other.body.linearVelocity).subInPlace(vessel.body.linearVelocity).length < RENDEZVOUS_SPEED) {
                     award(world, vessel, Feat.RENDEZVOUS)
                     break
@@ -664,6 +715,9 @@ class Program(val tree: TechTree = TechTree.stock) {
 
         const val RENDEZVOUS_RANGE = 50.0
         const val RENDEZVOUS_SPEED = 1.0
+
+        /** How far apart craft that were one have to get before they can rendezvous, in metres. */
+        const val APART_RANGE = 1_000.0
         const val PRECISION = 200.0
 
         /** Propellant units gained on another world that count as refuelling. */

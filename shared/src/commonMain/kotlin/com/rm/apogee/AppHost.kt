@@ -122,6 +122,9 @@ interface AppHost {
     /** Whether everything runs on one thread, as in a browser, where a save holds up the game. */
     val oneThread: Boolean get() = false
 
+    /** How often a world being flown is saved, in ms. Longer on one thread. */
+    val autosaveMillis: Long get() = if (oneThread) 180_000L else 60_000L
+
     /** Whether the app can close itself. A web page can't. */
     val canQuit: Boolean get() = false
 

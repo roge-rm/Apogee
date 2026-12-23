@@ -77,6 +77,14 @@ function renderPlayers(players) {
   }
 }
 
+// A refused world is up and answering, but nobody can play it.
+function showOffline(reason, refused) {
+  el("offline-title").textContent = refused ? "World not running" : "Server not reachable";
+  el("offline-reason").textContent = reason;
+  el("offline-hint").hidden = Boolean(refused);
+  el("offline").hidden = false;
+}
+
 async function refresh() {
   let state;
   try {
@@ -89,14 +97,12 @@ async function refresh() {
   } catch (error) {
     // The admin container itself can't be reached, so keep the last view and
     // say so instead of blanking the page.
-    el("offline-reason").textContent = "The admin page lost contact with itself.";
-    el("offline").hidden = false;
+    showOffline("The admin page lost contact with itself.", false);
     return;
   }
 
   if (!state.running) {
-    el("offline-reason").textContent = state.reason || "Not running.";
-    el("offline").hidden = false;
+    showOffline(state.reason || "Not running.", state.refused);
     el("online").hidden = true;
     return;
   }

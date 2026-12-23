@@ -98,7 +98,7 @@ old world alone. One backup (`world.json.bak`) is kept, and the server falls bac
 to it if the live file won't parse. A craft whose parts no longer exist is
 skipped and named in the log.
 
-If the world is from a newer version, or can't be read or moved aside, the server logs why and stays up without listening or saving until it's stopped.
+If the world is from a newer version, can't be read or moved aside, or has craft it can't open and no room to keep a copy, the server stays up without listening or saving until it's stopped. The log, the admin page and `status` say why, and Docker shows it as unhealthy.
 
 ## The control channel
 
@@ -110,7 +110,7 @@ printf 'status\n' | socat - UNIX-CONNECT:/run/apogee/control.sock
 
 | Command | |
 |---|---|
-| `status` | name, port, players, craft, uptime, last save |
+| `status` | name, port, players, craft, uptime, last save, or `running: false` and the `reason` if the world can't be played |
 | `players` | who's connected and where they are |
 | `log <n>` | the last *n* log lines |
 | `save` | write the world now |

@@ -63,8 +63,9 @@ fun PlayScreen(
     /** On the career world instead of the sandbox. */
     career: Boolean = false,
     onCareer: (Boolean) -> Unit = {},
-    /** The career's insight to spend, when you're on it. */
-    insight: Int? = null,
+    /** The career's own state when you're on it, and its pinned goal. */
+    program: com.rm.apogee.core.career.CareerState? = null,
+    pinned: com.rm.apogee.core.career.Feat? = null,
     /** Whether games can be hosted and joined. A web page can't open sockets. */
     networked: Boolean = true,
     /** The name of the world being played, of the kind chosen. */
@@ -81,7 +82,10 @@ fun PlayScreen(
         Spacer(Modifier.height(16.dp))
         // Career or sandbox: two separate worlds.
         PillRow(listOf("Career" to true, "Sandbox" to false), career, onCareer)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(if (program != null) 10.dp else 20.dp))
+        if (program != null) {
+            com.rm.apogee.ui.components.NextFeatsCard(program, pinned, { onNavigate(AppScreen.PROGRAM) }, contentModifier)
+        }
         ApogeeButton((if (career) "Career: " else "Universe: ") + worldName, { onNavigate(AppScreen.WORLDS) }, contentModifier)
         ApogeeButton("Tutorials", { onNavigate(AppScreen.TUTORIALS) }, contentModifier)
         if (career) {
@@ -89,7 +93,7 @@ fun PlayScreen(
                 "Program",
                 { onNavigate(AppScreen.PROGRAM) },
                 contentModifier,
-                subtitle = insight?.let { "$it insight" },
+                subtitle = program?.let { "${it.insight} insight" },
             )
         }
 

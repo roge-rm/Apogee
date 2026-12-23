@@ -3243,7 +3243,7 @@ class World(
             // Lifted off and set down next to the truck, not pushed away.
             setDownBeside(vessel, debris)
             vesselsById[debris.id] = debris
-            program?.cameOff(this, vessel, debris)
+            program?.undocked(this, vessel, debris)
             justSeparated[pairKey(vessel.id.raw, debris.id.raw)] = time + SEPARATION_GRACE
             pendingEvents.add(WorldEvent.VesselStructureChanged(vessel.id))
             pendingEvents.add(WorldEvent.VesselSpawned(debris.id))
@@ -6151,7 +6151,7 @@ class World(
 
     /** Gives [vessel] to [owner], seated with their crew. */
     fun assignOwner(vessel: Vessel, owner: String) {
-        if (vessel.log == null) program?.launched(vessel)
+        if (vessel.log == null) program?.claimed(this, vessel)
         if (vessel.owner == owner && vessel.crewAboard > 0) return
         for (i in vessel.crew.indices) {
             for (member in vessel.crew[i]) releaseCrew(member)

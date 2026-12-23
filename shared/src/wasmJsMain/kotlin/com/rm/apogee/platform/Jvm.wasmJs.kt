@@ -46,6 +46,11 @@ actual class AtomicReference<T> actual constructor(initial: T) {
     }
 }
 
+actual class Latch actual constructor() {
+    actual fun open() {}
+    actual fun await(millis: Long) {}
+}
+
 actual class SplittableRandom actual constructor(seed: Long) {
     private val random = kotlin.random.Random(seed)
     actual fun nextDouble(): Double = random.nextDouble()

@@ -37,7 +37,7 @@ class HudState {
 
     /**
      * Which status chip's detail is open ([STATUS_PARTS], [STATUS_CREW], [STATUS_DOCK],
-     * [STATUS_BASE] or [STATUS_SHARED]), or null for none. Only one at a time.
+     * [STATUS_BASE], [STATUS_SHARED] or [STATUS_GOAL]), or null for none. Only one at a time.
      */
     var statusOpen: String? by mutableStateOf(null)
 
@@ -56,6 +56,9 @@ class HudState {
     var career: com.rm.apogee.core.career.CareerState? by mutableStateOf(null)
     var worldFirsts: List<com.rm.apogee.core.career.WorldFirst> by mutableStateOf(emptyList())
     var programOpen: Boolean by mutableStateOf(false)
+
+    /** The feat this player has pinned in that career, or null for none. */
+    var goal: com.rm.apogee.core.career.Feat? by mutableStateOf(null)
 
     /** Whether the flight strip is opened out into the whole panel. */
     var stripOpen: Boolean by mutableStateOf(false)
@@ -425,6 +428,10 @@ class HudState {
     /** Whether the warp rates are showing. */
     var warpPickerOpen: Boolean by mutableStateOf(false)
 
+    /** Whether the light switch's settings are up, and the question before a craft is retired. */
+    var lightPickerOpen: Boolean by mutableStateOf(false)
+    var retireAsked: Boolean by mutableStateOf(false)
+
     /** Whether the flight menu (save points, and leaving) is up. */
     var exitMenuOpen: Boolean by mutableStateOf(false)
 
@@ -435,18 +442,21 @@ class HudState {
     var padActive: Boolean by mutableStateOf(false)
     var stageHold: Float by mutableFloatStateOf(0f)
 
-    /** Whether something is open over the flight that a controller should work instead of the craft. */
+    /** Whether something is open over the flight that a controller and the keys should work instead of the craft. */
     val panelOpen: Boolean
-        get() = exitMenuOpen || programOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null
+        get() = exitMenuOpen || programOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
+            lightPickerOpen || retireAsked
 
     /** Closes the top thing open over the flight, if there is one. True if something closed. */
     fun closePanel(): Boolean {
         when {
             exitMenuOpen -> exitMenuOpen = false
+            retireAsked -> retireAsked = false
             programOpen -> programOpen = false
             craftListOpen -> craftListOpen = false
             sasPickerOpen -> sasPickerOpen = false
             warpPickerOpen -> warpPickerOpen = false
+            lightPickerOpen -> lightPickerOpen = false
             statusOpen != null -> statusOpen = null
             else -> return false
         }
@@ -500,6 +510,7 @@ class HudState {
         stripOpen = false
         banner = null
         career = null
+        goal = null
         worldFirsts = emptyList()
         programOpen = false
         rcsArmed = false
@@ -523,6 +534,8 @@ class HudState {
         canRevert = false
         canRestart = false
         warpPickerOpen = false
+        lightPickerOpen = false
+        retireAsked = false
         exitMenuOpen = false
         stageHold = 0f
     }
@@ -533,6 +546,7 @@ class HudState {
         const val STATUS_DOCK = "dock"
         const val STATUS_BASE = "base"
         const val STATUS_SHARED = "shared"
+        const val STATUS_GOAL = "goal"
 
         /** The share of its depth limit where a diving craft gets warned. */
         const val DEEP_CAUTION = 0.8f

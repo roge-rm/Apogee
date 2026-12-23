@@ -49,26 +49,42 @@ class WorldSlots(private val folder: Folder, private val kind: String) {
     fun savePointStore(slot: Slot): WorldStore = WorldStore(folder, "${slot.id}-savepoint.json")
     fun savePointNote(slot: Slot): String = "${slot.id}-savepoint.txt"
 
-    /** A new, empty world called [name], with nothing saved yet. */
-    fun create(name: String): Slot {
+    /**
+     * A new world called [name], holding [save] or nothing yet. Throws if it can't be kept, leaving
+     * nothing behind.
+     */
+    fun create(name: String, save: WorldSave? = null): Slot {
         val taken = list().map { it.id }.toSet()
         var n = 2
         while ("$kind-$n" in taken) n++
         val id = "$kind-$n"
-        writeIndex(index().names + (id to name.ifBlank { defaultName(id) }))
-        return Slot(id, name.ifBlank { defaultName(id) }, 0L, 0L)
+        val slot = Slot(id, name.ifBlank { defaultName(id) }, 0L, 0L)
+        try {
+            if (save != null) store(slot).save(save).getOrThrow()
+            writeIndex(index().names + (id to slot.name))
+        } catch (e: Throwable) {
+            // Throwable, since a full browser storage throws one that isn't an Exception.
+            folder.delete(slot.file)
+            throw e
+        }
+        return slot
     }
 
+    /** Throws if the name can't be kept, leaving the old one. */
     fun rename(slot: Slot, name: String) {
         if (name.isBlank()) return
         writeIndex(index().names + (slot.id to name.trim()))
     }
 
-    /** Deletes [slot] and everything kept with it. The first world is emptied but stays. */
+    /**
+     * Deletes [slot] and everything kept with it. The first world is emptied but stays. Throws if
+     * it can't. The files go first, which makes room for the names to be written.
+     */
     fun delete(slot: Slot) {
         val files = listOf(slot.file, "${slot.id}-savepoint.json", savePointNote(slot))
         // The dot takes in backups and set-aside copies, and never another world's files.
         folder.names().filter { name -> files.any { name == it || name.startsWith("$it.") } }.forEach { folder.delete(it) }
+        if (folder.exists(slot.file)) error("${slot.file} couldn't be deleted")
         if (slot.id != kind) writeIndex(index().names - slot.id)
     }
 

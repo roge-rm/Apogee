@@ -42,7 +42,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -62,7 +65,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rm.apogee.game.CrashAction
 import com.rm.apogee.game.HudFade
 import com.rm.apogee.game.HudState
@@ -83,6 +88,22 @@ import com.rm.apogee.ui.components.StatusActions
 import com.rm.apogee.ui.components.StatusRow
 import com.rm.apogee.ui.components.VerticalAxisSlider
 import com.rm.apogee.ui.components.WarpButton
+import androidx.compose.ui.platform.testTag
+import com.rm.apogee.ui.components.BottomControls
+import com.rm.apogee.ui.components.CHIP_HEIGHT
+import com.rm.apogee.ui.components.HUD_BUTTONS
+import com.rm.apogee.ui.components.HUD_CHIPS
+import com.rm.apogee.ui.components.HUD_PROMPT
+import com.rm.apogee.ui.components.HUD_RAIL
+import com.rm.apogee.ui.components.HUD_STRIP
+import com.rm.apogee.ui.components.HUD_THROTTLE
+import androidx.compose.ui.zIndex
+import com.rm.apogee.ui.components.LocalPointing
+import com.rm.apogee.ui.components.Pointing
+import com.rm.apogee.ui.components.PointingRing
+import com.rm.apogee.ui.components.RAIL_BUTTON
+import com.rm.apogee.ui.components.pointedAt
+import com.rm.apogee.ui.components.typing
 import com.rm.apogee.ui.components.promptKey
 import com.rm.apogee.ui.components.padFocus
 import com.rm.apogee.ui.theme.ApogeeAlpha
@@ -210,11 +231,22 @@ fun FlightScreen(
     /** This player's id, for the program's firsts. [onUnlock] gives null or why it failed. */
     me: String = "",
     onUnlock: (String) -> String? = { null },
+    /** Pins a feat as the career's goal, or nothing with null. */
+    onPin: (com.rm.apogee.core.career.Feat?) -> Unit = {},
+    /** The button or key that works a tutorial step's control, or null for none to name. */
+    controlHint: (com.rm.apogee.game.tutorial.Control) -> String? = { null },
 ) {
+    // The control the tutorial's step is about, for the controls to find themselves by.
+    val pointing = remember { Pointing() }
+    val pointAt = remember(hud) { derivedStateOf { hud.tutorial?.point } }.value
+    SideEffect { pointing.control = pointAt }
+    CompositionLocalProvider(LocalPointing provides pointing) {
     // BoxWithConstraints, not the configuration's orientation, so it's right in a resized window
     // and in multi-window too.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val portrait = maxWidth < maxHeight
+        // Near square, or a small window: less between the corners than on a phone.
+        val tight = !portrait && maxWidth < TIGHT_WIDTH
         // Remembered, so the rail, status row and prompts get the same holders and can skip.
         val sas = remember(onToggleSas, onSasMode, targetChoices, onTarget, onStickMode, onCruise, onSteering, burnActions) {
             SasActions(onToggleSas, onSasMode, targetChoices, onTarget, onStickMode, onCruise, onSteering, burnActions.onAutoLand)
@@ -246,7 +278,7 @@ fun FlightScreen(
         val career = hud.career
         if (hud.programOpen && career != null) {
             com.rm.apogee.ui.BackHandler { hud.programOpen = false }
-            ProgramScreen(career, hud.worldFirsts, me, onUnlock, onClose = { hud.programOpen = false })
+            ProgramScreen(career, hud.worldFirsts, me, onUnlock, pinned = hud.goal, onPin = onPin, onClose = { hud.programOpen = false })
             return@BoxWithConstraints
         }
         if (hud.connecting || !hud.surfaceReady) {
@@ -280,6 +312,41 @@ fun FlightScreen(
         var idle by remember { mutableStateOf(false) }
         // Where the top right's strip and chips end, in px, so the prompts can clear them.
         var rightBottom by remember { mutableStateOf(0f) }
+        // The strip goes in a row of its own under the buttons where the widest it gets doesn't fit
+        // beside them. Upright it always does.
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val cutout = WindowInsets.displayCutout
+        val across = maxWidth - with(density) { (cutout.getLeft(density, direction) + cutout.getRight(density, direction)).toDp() } - 24.dp
+        // Leave, map, camera, craft and warp. Chat sits by the strip and takes the warp's place, but both count while they show.
+        val topButtons = TOP_BUTTONS + (if (career != null) 1 else 0) + (if (hud.multiplayer && hud.warpAllowed) 1 else 0)
+        val cutouts = com.rm.apogee.ui.cutouts()
+        val holes = cutouts.filter { it.top <= 0f && it.height < with(density) { maxHeight.toPx() } / 2 }.sumOf { it.width.toDouble() }.toFloat()
+        val buttonsWide = (Dimens.HudIconSize + Dimens.HudGroupGap) * topButtons + with(density) { holes.toDp() }
+        val stripWide = com.rm.apogee.ui.components.widestStrip()
+        val stripUnder = portrait || across < buttonsWide + stripWide
+        // With the strip under them, the buttons and Chat close up to stay in one row, or take two.
+        val leftInset = cutout.getLeft(density, direction)
+        val (buttonGap, buttonRows) = remember(stripUnder, topButtons, across, cutouts, leftInset, density) {
+            if (stripUnder) buttonRows(topButtons, across, cutouts, leftInset, density) else Dimens.HudGroupGap to 1
+        }
+        val buttonsHigh = Dimens.HudIconSize * buttonRows + com.rm.apogee.ui.components.CUTOUT_ROW_GAP * (buttonRows - 1)
+        val stripTwoLines = stripWide - STRIP_SQUEEZE > across
+        // What's left of the buttons' row for the craft's name.
+        val nameRoom = if (buttonRows > 1) 0.dp else across - buttonsWide - if (stripUnder) 0.dp else stripWide + Dimens.HudGroupGap
+        var chipsWide by remember { mutableStateOf(0) }
+        val chipsEnd = maxWidth - 12.dp
+        val screenHigh = maxHeight
+        // Derived, since the chips' width changes with every number on them: whether they reach the
+        // prompts in the middle.
+        val promptEdge = with(density) { ((across - PROMPT_WIDE * density.fontScale) / 2).toPx() }
+        val chipsReachPrompts by remember(promptEdge) { derivedStateOf { chipsWide > promptEdge } }
+        // Where the chips have been, at their widest and tallest, and where the switches are, in pixels, for each to keep clear of the other.
+        var chipsAt by remember(stripUnder, maxWidth, maxHeight, density) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+        val chipsHigh by remember(stripUnder, maxWidth, maxHeight, density) { derivedStateOf { chipsAt.height } }
+        var switchesAt by remember(stripUnder, leftHandMode, maxWidth, maxHeight, density) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+        // Where the closed flight strip ends, in pixels, at its tallest so far.
+        var stripBottom by remember(stripUnder, maxWidth, maxHeight, density) { mutableStateOf(0f) }
         // Derived, so readouts changing ten times a second only recompose these, and the rest
         // hears only when a key changes.
         val statusKey by remember(hud) { derivedStateOf { statusKey(hud) } }
@@ -339,8 +406,9 @@ fun FlightScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
         ) {
             com.rm.apogee.ui.components.CutoutRow(
-                modifier = Modifier.alpha(alpha),
-                spacing = Dimens.HudGroupGap,
+                modifier = Modifier.testTag(HUD_BUTTONS).alpha(alpha),
+                spacing = buttonGap,
+                wrap = buttonRows > 1,
             ) {
                 FilledTonalIconButton(
                     // The menu: save points alone in your own world, and always Leave, so one tap
@@ -352,7 +420,7 @@ fun FlightScreen(
                 }
                 FilledTonalIconButton(
                     onClick = onToggleMap,
-                    modifier = Modifier.size(Dimens.HudIconSize),
+                    modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.MAP).size(Dimens.HudIconSize),
                     colors = if (hud.mapMode) {
                         IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = ApogeeColors.Accent.alpha(0.35f),
@@ -378,6 +446,8 @@ fun FlightScreen(
                         size = Dimens.HudIconSize,
                         listOpen = hud.craftListOpen,
                         onListOpen = { hud.craftListOpen = it },
+                        retireAsked = hud.retireAsked,
+                        onRetireAsked = { hud.retireAsked = it },
                     )
                 }
                 // Pause and time warp, only in a world nobody else is in.
@@ -402,18 +472,22 @@ fun FlightScreen(
                         Icon(Icons.Filled.AccountTree, contentDescription = "Program")
                     }
                 }
+                // Beside the strip instead where there's room for both.
+                if (hud.multiplayer && stripUnder) com.rm.apogee.ui.components.ChatButton(hud, Dimens.HudIconSize)
                 // The name is the first to go on a narrow screen, where it'd meet the flight strip.
-                if (!portrait && hud.telemetry.craftName.isNotEmpty()) {
+                if (!portrait && nameRoom >= NAME_NARROWEST && hud.telemetry.craftName.isNotEmpty()) {
                     Text(
                         hud.telemetry.craftName,
                         style = MaterialTheme.typography.titleSmall,
                         color = Color.White.alpha(ApogeeAlpha.SECONDARY),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
+                        modifier = Modifier.widthIn(max = minOf(160.dp, nameRoom)),
                     )
                 }
             }
+            // Clear of the strip and chips when they're under the buttons.
+            if (stripUnder && !portrait) Spacer(Modifier.height(STRIP_ROW))
             // Chat that just came in, for a moment.
             if (hud.multiplayer) {
                 Spacer(Modifier.height(8.dp))
@@ -445,38 +519,36 @@ fun FlightScreen(
 
         // --- top right: the flight strip, and the status chips under it ------
         //
-        // A few numbers, tapped open for the rest, then the craft's state in chips. In portrait
-        // it goes below the buttons, since there's no room beside them.
+        // A few numbers, tapped open for the rest, then the craft's state in chips. Below the
+        // buttons where there's no room beside them.
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                // Opened out, it reads over the controls.
+                .zIndex(if (hud.stripOpen) 1f else 0f)
                 .onGloballyPositioned { rightBottom = it.boundsInParent().bottom }
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 6.dp)
-                // The message button takes that row itself, level with the buttons on the left.
-                .padding(top = if (portrait && !hud.multiplayer) Dimens.HudIconSize + 6.dp else 0.dp),
+                .padding(top = if (stripUnder) buttonsHigh + 6.dp else 0.dp),
             horizontalAlignment = Alignment.End,
         ) {
-            // In landscape the message button sits beside the strip; in portrait it's in the
-            // corner above it.
-            if (hud.multiplayer && portrait) {
-                com.rm.apogee.ui.components.ChatButton(hud, Dimens.HudIconSize, Modifier.alpha(alpha))
-                Spacer(Modifier.height(6.dp))
-            }
             Row(verticalAlignment = Alignment.Top) {
-            if (hud.multiplayer && !portrait) {
+            if (hud.multiplayer && !stripUnder) {
                 com.rm.apogee.ui.components.ChatButton(hud, Dimens.HudIconSize, Modifier.alpha(alpha))
                 Spacer(Modifier.width(Dimens.HudGroupGap))
             }
             FlightStrip(
                 hud.telemetry, hud.stripOpen, { hud.stripOpen = !hud.stripOpen },
                 twoColumns = !portrait, power = hud.power,
-                modifier = Modifier.alpha(alpha),
+                modifier = Modifier.testTag(HUD_STRIP).alpha(alpha)
+                    // Opened up, it's over the controls for a moment and they stay put.
+                    .onGloballyPositioned { if (!hud.stripOpen) stripBottom = maxOf(stripBottom, it.boundsInRoot().bottom) },
                 current = if (hud.currentSpeed > 0f) hud.currentSpeed to hud.currentBearing else null,
                 sailing = hud.hasSails,
                 onSurface = hud.afloat || (hud.driving && hud.telemetry.heightAboveGround < DRIVING_HEIGHT),
                 lift = hud.power?.lift ?: -1f,
-                perLine = if (portrait) PORTRAIT_STRIP_PER_LINE else LANDSCAPE_STRIP_PER_LINE,
+                perLine = if (stripTwoLines) 2 else STRIP_PER_LINE,
+                squeezed = stripWide > across,
             )
             }
             Spacer(Modifier.height(6.dp))
@@ -484,6 +556,24 @@ fun FlightScreen(
                 hud, hud.chute, statusActions,
                 fadedAlpha = alpha,
                 detailHeight = if (portrait) 220.dp else LANDSCAPE_DETAIL_HEIGHT,
+                beside = {
+                    // Across from the switches there's only what they leave.
+                    if (leftHandMode || switchesAt.isEmpty) null
+                    else androidx.compose.ui.unit.IntSize(
+                        with(density) { (chipsEnd - CHIPS_CLEAR).roundToPx() } - cutout.getRight(density, direction) - switchesAt.right.roundToInt(),
+                        (switchesAt.top - stripBottom).roundToInt() - with(density) { 12.dp.roundToPx() },
+                    )
+                },
+                within = {
+                    // Down to the stick at its smallest.
+                    if (portrait) Int.MAX_VALUE
+                    else with(density) { (screenHigh - CORNER_BOTTOM - STICK_SMALLEST - STICK_ENDS - STICK_INSET * 0.5f - 6.dp).roundToPx() } - stripBottom.roundToInt()
+                },
+                modifier = Modifier.testTag(HUD_CHIPS).onGloballyPositioned {
+                    chipsWide = it.size.width
+                    val at = it.boundsInRoot()
+                    chipsAt = if (chipsAt.isEmpty) at else androidx.compose.ui.geometry.Rect(minOf(chipsAt.left, at.left), at.top, at.right, at.top + maxOf(chipsAt.height, at.height))
+                },
             )
         }
 
@@ -491,104 +581,120 @@ fun FlightScreen(
         // In portrait the open readouts reach across the top, so the prompts go below them.
         val promptTop = if (portrait) PORTRAIT_PROMPT_TOP else LANDSCAPE_PROMPT_TOP
         val belowReadouts = with(androidx.compose.ui.platform.LocalDensity.current) { rightBottom.toDp() } + 6.dp
+        // Nearly square, the chips reach across the top as well.
+        val clearReadouts = stripUnder || tight || chipsReachPrompts
+        // Low screens have room for them between the strip and the controls only, so they go level with the chips if there are few.
+        val levelWithChips = stripUnder && !portrait && !hud.stripOpen && !chipsReachPrompts
         PromptSlot(
             hud, burnActions, promptActions,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .padding(top = if (portrait && hud.stripOpen) maxOf(promptTop, belowReadouts) else promptTop, start = 12.dp, end = 12.dp),
+                .padding(top = if (levelWithChips) with(density) { stripBottom.toDp() } + 6.dp else if (clearReadouts) maxOf(promptTop, belowReadouts) else promptTop, start = 12.dp, end = 12.dp, bottom = 6.dp)
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                .testTag(HUD_PROMPT)
+                // Read over the switches where they reach that high.
+                .zIndex(1f),
+            controlHint = controlHint,
         )
 
         // --- the bottom corners: throttle and switches, stick, navball, stage -
         //
         // Switches on the throttle's inner side, and the navball and STAGE low in the middle.
+        // They all stay under the strip and one row of chips.
+        val bigText = (density.fontScale - 1f).coerceAtLeast(0f)
+        val chipHeight = CHIP_HEIGHT * (1f + bigText)
+        // Room for all its lines from the start, so nothing moves when the second fills in.
+        val lines = if (stripTwoLines) 2 else 1
+        val stripEnd = maxOf(
+            with(density) { stripBottom.toDp() },
+            (if (stripUnder) buttonsHigh + 6.dp else 0.dp) + STRIP_EDGES + (STRIP_LINE * density.fontScale + 3.dp) * lines,
+        )
+        val topClear = stripEnd + chipHeight + CHIPS_CLEAR
+        // What the chips take past their first row.
+        val chipsClear = with(density) { 4.dp.roundToPx() }
+        val navLeft = WindowInsets.navigationBars.getLeft(density, direction)
+        val moreChips = (with(density) { chipsHigh.toDp() } - chipHeight).let { if (it > chipHeight / 2) it else 0.dp }
+        val cornerHeight = maxHeight - with(density) { WindowInsets.navigationBars.getBottom(density).toDp() } - CORNER_BOTTOM - topClear - (if (leftHandMode) moreChips else 0.dp)
+        // The switches are across from the chips, so with the strip under the buttons they can go up beside them.
+        val railHeight = if (stripUnder && !leftHandMode) cornerHeight + chipHeight + 4.dp else cornerHeight
+        val railTallest = ((railHeight + 6.dp) / (RAIL_BUTTON + 6.dp)).toInt().coerceAtLeast(RAIL_SHORTEST)
+        // A prompt reaches over the throttle on the narrowest screens.
+        val promptDip = if (stripUnder && !portrait && maxWidth < NARROW_SQUARE) PROMPT_ROOM else 0.dp
+        val throttleHeight = minOf(if (portrait) PORTRAIT_THROTTLE_HEIGHT else THROTTLE_HEIGHT, cornerHeight - THROTTLE_ENDS - 36.dp * bigText - promptDip).coerceAtLeast(THROTTLE_SHORTEST)
+        val railPerColumn = when {
+            portrait -> PORTRAIT_RAIL_PER_COLUMN
+            // As tall as fits under the top row, to leave the width for the middle.
+            tight -> railTallest.coerceAtMost(PORTRAIT_RAIL_PER_COLUMN)
+            else -> railTallest.coerceAtMost(LANDSCAPE_RAIL_PER_COLUMN)
+        }
         val throttleGroup: @Composable () -> Unit = {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.onGloballyPositioned { switchesAt = it.boundsInRoot() }, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val rail: @Composable () -> Unit = {
-                    ActionRail(hud, railActions, perColumn = if (portrait) PORTRAIT_RAIL_PER_COLUMN else LANDSCAPE_RAIL_PER_COLUMN)
+                    ActionRail(hud, railActions, perColumn = railPerColumn, columns = if (portrait) 2 else 3, tallest = railTallest, modifier = Modifier.testTag(HUD_RAIL))
                 }
                 if (leftHandMode) rail()
-                ThrottleControl(hud, onThrottleChange, if (portrait) PORTRAIT_THROTTLE_HEIGHT else THROTTLE_HEIGHT)
+                ThrottleControl(hud, onThrottleChange, throttleHeight)
                 if (!leftHandMode) rail()
             }
+        }
+        val stickRoom = if (leftHandMode) cornerHeight else cornerHeight - moreChips
+        val stickInset = if (portrait || tight) PORTRAIT_STICK_INSET else STICK_INSET
+        // Smaller where the strip took height from it, with room for a prompt above, or for the navball on the narrowest.
+        val stickSize = when {
+            portrait -> PORTRAIT_STICK_SIZE
+            stripUnder -> (stickRoom - STICK_ENDS - 20.dp * bigText - stickInset * 0.5f - if (leftHandMode || maxWidth < NARROW_SQUARE) NAVBALL_ROOM else PROMPT_ROOM).coerceIn(STICK_SMALLEST, STICK_SIZE)
+            moreChips > 0.dp -> (stickRoom - STICK_ENDS - 20.dp * bigText - stickInset * 0.5f).coerceIn(STICK_SMALLEST, STICK_SIZE)
+            else -> STICK_SIZE
         }
         val attitude: @Composable () -> Unit = {
             AttitudeCluster(
                 hud, onAttitude, onRoll, sas,
-                if (portrait) PORTRAIT_STICK_SIZE else STICK_SIZE,
-                Modifier.cornerInset(leftHandMode, if (portrait) PORTRAIT_STICK_INSET else STICK_INSET),
+                stickSize,
+                Modifier.cornerInset(leftHandMode, stickInset),
                 touchStick = !hideTouchStick,
+                tight = portrait || tight,
             )
         }
         val navball: @Composable () -> Unit = {
             NavBall(
                 // Read as it's drawn, so a new attitude each frame only redraws the ball.
                 live = { hud.liveTelemetry },
-                size = if (portrait) PORTRAIT_NAVBALL_SIZE else NAVBALL_SIZE,
+                size = when {
+                    portrait -> if (this@BoxWithConstraints.maxWidth < NARROW_WIDTH) NARROW_NAVBALL_SIZE else PORTRAIT_NAVBALL_SIZE
+                    tight -> TIGHT_NAVBALL_SIZE
+                    else -> NAVBALL_SIZE
+                },
                 frame = hud.telemetry.frame,
                 frameManual = hud.telemetry.frameChosen != com.rm.apogee.core.world.NavFrame.AUTO,
                 onCycleFrame = onCycleFrame,
             )
         }
-        // Someone on EVA has nothing to stage.
-        val staging: @Composable () -> Unit = {
-            if (!hud.isSuit) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    StageTab(hud.stages, hud.stagesExpanded, { hud.stagesExpanded = !hud.stagesExpanded })
-                    if (hud.stages.isNotEmpty()) Spacer(Modifier.height(6.dp))
-                    RoundStageButton(hud.telemetry.stage, onStage, current = hud.stages.firstOrNull { it.current }, hold = hud.stageHold)
-                }
-            }
-        }
-
-        if (portrait) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
-                    .alpha(alpha),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                if (leftHandMode) attitude() else throttleGroup()
-                // Stacked, since side by side they don't fit between the thumbs in portrait.
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    navball()
-                    Spacer(Modifier.height(8.dp))
-                    staging()
-                }
-                if (leftHandMode) throttleGroup() else attitude()
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .align(if (leftHandMode) Alignment.BottomEnd else Alignment.BottomStart)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .alpha(alpha),
-            ) { throttleGroup() }
-            Box(
-                modifier = Modifier
-                    .align(if (leftHandMode) Alignment.BottomStart else Alignment.BottomEnd)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                    .alpha(alpha),
-            ) { attitude() }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = 10.dp)
-                    .alpha(alpha),
-                horizontalArrangement = Arrangement.spacedBy(Dimens.HudGroupGap),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                navball()
-                staging()
-            }
-        }
+        BottomControls(
+            left = if (leftHandMode) attitude else throttleGroup,
+            right = if (leftHandMode) throttleGroup else attitude,
+            navball = navball,
+            // Someone on EVA has nothing to stage.
+            stageTab = { if (!hud.isSuit) StageTab(hud.stages, hud.stagesExpanded, { hud.stagesExpanded = !hud.stagesExpanded }) },
+            stage = {
+                if (!hud.isSuit) RoundStageButton(hud.telemetry.stage, onStage, current = hud.stages.firstOrNull { it.current }, hold = hud.stageHold)
+            },
+            stacked = portrait,
+            side = if (portrait) 12.dp else 16.dp,
+            bottom = CORNER_BOTTOM,
+            top = topClear,
+            tabTop = topClear - chipHeight,
+            middleBottom = if (portrait) 12.dp else 10.dp,
+            alpha = alpha,
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars),
+            chips = {
+                val at = chipsAt
+                if (at.isEmpty) IntRect.Zero
+                else IntRect(at.left.toInt(), at.top.toInt(), at.right.toInt(), at.bottom.toInt() + chipsClear).translate(-navLeft, 0)
+            },
+        )
+        if (!hud.panelOpen) PointingRing(pointing)
+    }
     }
 }
 
@@ -614,7 +720,7 @@ private fun ThrottleControl(
     val throttle = hud.throttle
     // Out of touch, it doesn't move anything, so it's shown faded.
     Column(
-        Modifier.alpha(if (hud.power?.outOfTouch != null) OUT_OF_TOUCH_ALPHA else 1f),
+        Modifier.testTag(HUD_THROTTLE).pointedAt(com.rm.apogee.game.tutorial.Control.THROTTLE).alpha(if (hud.power?.outOfTouch != null) OUT_OF_TOUCH_ALPHA else 1f),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -753,6 +859,8 @@ private fun AttitudeCluster(
     modifier: Modifier = Modifier,
     /** The stick and roll buttons, or only SAS and what the stick does, with a controller flying. */
     touchStick: Boolean = true,
+    /** Short of width, so what the stick does is set smaller once there are three choices. */
+    tight: Boolean = false,
 ) {
     // Sliding on the thrusters, the roll buttons become down and up instead.
     val sliding = hud.rcsArmed && hud.rcsSlide
@@ -783,6 +891,7 @@ private fun AttitudeCluster(
                 canLand = hud.canLand,
                 landing = hud.autoLanding && hud.canLand,
                 onLand = sas.onLand,
+                focusFirst = hud.padActive || hud.keyboardFirst,
             )
             }
             if (touchStick) HoldButton(if (sliding) "▲" else "↻", { held -> onRoll(if (held) 1f else 0f) }, size = 40.dp)
@@ -801,7 +910,7 @@ private fun AttitudeCluster(
         }
         // What the stick does, right under it.
         Spacer(Modifier.height(8.dp))
-        StickModeChip(sliding, hud.steerByScreen, hud.rcsArmed, sas.onStickMode, sas.onSteering)
+        StickModeChip(sliding, hud.steerByScreen, hud.rcsArmed, sas.onStickMode, sas.onSteering, small = tight && hud.rcsArmed)
     }
 }
 
@@ -816,6 +925,7 @@ private fun StickModeChip(
     canSlide: Boolean,
     onStickMode: (Boolean) -> Unit,
     onSteering: (Boolean) -> Unit,
+    small: Boolean = false,
 ) {
     Row(
         Modifier
@@ -834,8 +944,9 @@ private fun StickModeChip(
             }
             Text(
                 label,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.let { if (small) it.copy(fontSize = 10.sp, letterSpacing = 0.sp) else it },
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
                 color = if (chosen) Color(0xFF1A1030) else Color.White.alpha(ApogeeAlpha.SECONDARY),
                 modifier = Modifier
                     .clip(RoundedCornerShape(Dimens.CornerActionBar))
@@ -846,7 +957,7 @@ private fun StickModeChip(
                             else -> { onStickMode(false); onSteering(label == "SCREEN") }
                         }
                     }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(horizontal = if (small) 5.dp else 12.dp, vertical = 6.dp),
             )
         }
     }
@@ -897,6 +1008,7 @@ private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: (
                     androidx.compose.material3.OutlinedTextField(
                         value = password,
                         onValueChange = { password = it.take(32) },
+                        modifier = Modifier.typing(),
                         singleLine = true,
                         placeholder = { Text("Password", color = Color.White.alpha(ApogeeAlpha.SUBTITLE)) },
                     )
@@ -936,6 +1048,30 @@ private fun LinkLost(gaveUp: Boolean, hostMaybeGone: Boolean, onExit: () -> Unit
 
 private val THROTTLE_HEIGHT = 140.dp
 
+/** What's above and below the throttle's slider, and the shortest the slider gets. */
+private val THROTTLE_ENDS = 114.dp
+private val THROTTLE_SHORTEST = 60.dp
+
+/** Up from the bottom edge to the corner groups, and the space round the status chips. */
+private val CORNER_BOTTOM = 12.dp
+private val CHIPS_CLEAR = 10.dp
+
+/** The gap between [count] buttons along the top, [across] in all, and how many rows they take. */
+private fun buttonRows(count: Int, across: Dp, cutouts: List<androidx.compose.ui.geometry.Rect>, leftInset: Int, density: androidx.compose.ui.unit.Density): Pair<Dp, Int> = with(density) {
+    val size = Dimens.HudIconSize.roundToPx()
+    val widths = IntArray(count) { size }
+    val holes = cutouts.map { it.translate(-leftInset - 12.dp.toPx(), -6.dp.toPx()) }
+    fun rows(gap: Dp): Int {
+        val rowGap = com.rm.apogee.ui.components.CUTOUT_ROW_GAP.roundToPx()
+        return com.rm.apogee.ui.components.stepRound(widths, size, gap.roundToPx(), rowGap, across.roundToPx(), holes).last().y / (size + rowGap) + 1
+    }
+    val gap = BUTTON_GAPS.firstOrNull { rows(it) == 1 } ?: Dimens.HudGroupGap
+    gap to rows(gap)
+}
+
+/** How far apart the top buttons go, widest first. */
+private val BUTTON_GAPS = listOf(Dimens.HudGroupGap, 7.dp, 4.dp)
+
 /** One press of the throttle's + or -. */
 private const val THROTTLE_STEP = 0.01f
 
@@ -957,11 +1093,32 @@ private val STICK_INSET = 40.dp
 private val LANDSCAPE_DETAIL_HEIGHT = 150.dp
 
 /** Numbers per line on the flight strip. */
-private const val PORTRAIT_STRIP_PER_LINE = 5
+private const val STRIP_PER_LINE = 5
+
+/** The buttons there are room for beside the strip, and the narrowest the craft's name is worth showing. */
+private const val TOP_BUTTONS = 5
+private val NAME_NARROWEST = 40.dp
+
+/** What the strip gives up between its numbers when squeezed, and about how wide a prompt gets. */
+private val STRIP_SQUEEZE = 12.dp
+private val PROMPT_WIDE = 346.dp
+
+/** The strip's space above and inside, and the height of one of its lines. */
+private val STRIP_EDGES = 11.dp
+private val STRIP_LINE = 32.dp
+
+/** The strip and the chips, as a row under the buttons. */
+private val STRIP_ROW = 80.dp
+
+/** What's round the stick in its cluster, the smallest it gets, and what's left above it on a low screen. */
+private val STICK_ENDS = 86.dp
+private val STICK_SMALLEST = 88.dp
+private val PROMPT_ROOM = 60.dp
+private val NAVBALL_ROOM = 78.dp
+private val NARROW_SQUARE = 440.dp
 
 /** Under this height in metres, a rover's readouts are a car's. Higher, height and climb matter. */
 private const val DRIVING_HEIGHT = 20.0
-private const val LANDSCAPE_STRIP_PER_LINE = 5
 
 /** Where the prompts start: under the buttons, strip and chips in portrait, the top row in landscape. */
 private val PORTRAIT_PROMPT_TOP = 150.dp
@@ -970,6 +1127,7 @@ private val LANDSCAPE_PROMPT_TOP = 58.dp
 /** Switches per rail column before a second one. Portrait has more height. */
 private const val PORTRAIT_RAIL_PER_COLUMN = 6
 private const val LANDSCAPE_RAIL_PER_COLUMN = 4
+private const val RAIL_SHORTEST = 3
 
 /** How often the idle fade is checked, and how fast the controls come back, in ms. */
 private const val FADE_POLL_MS = 200L
@@ -982,10 +1140,18 @@ private fun Modifier.cornerInset(leftHand: Boolean, inset: Dp): Modifier =
     padding(start = if (leftHand) inset else 0.dp, end = if (leftHand) 0.dp else inset, bottom = inset * 0.5f)
 private val NAVBALL_SIZE = 112.dp
 
+/** Under this wide in landscape, the bottom controls draw in. */
+private val TIGHT_WIDTH = 600.dp
+private val TIGHT_NAVBALL_SIZE = 96.dp
+
 // Portrait has height to spare, so the throttle's longer there, and finer.
 private val PORTRAIT_THROTTLE_HEIGHT = 150.dp
 private val PORTRAIT_STICK_SIZE = 122.dp
 private val PORTRAIT_NAVBALL_SIZE = 100.dp
+
+/** On a narrow phone a smaller navball still fits between the switches and the stick. */
+private val NARROW_WIDTH = 400.dp
+private val NARROW_NAVBALL_SIZE = 84.dp
 
 
 /** What happened to a craft that's gone, and where to go from here. */

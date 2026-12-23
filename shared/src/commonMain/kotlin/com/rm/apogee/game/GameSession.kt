@@ -266,6 +266,28 @@ class GameSession private constructor(
         return true
     }
 
+    /**
+     * What [take] gives between two ticks, waited for on this thread. Taken here straight away if
+     * the server has stopped or there's none, and after [waitMillis] if it's stuck.
+     */
+    fun <T> takeBetweenTicks(waitMillis: Long, take: () -> T): T {
+        val server = hostedServer ?: return take()
+        val job = serverJob ?: return take()
+        val taken = com.rm.apogee.platform.AtomicReference<Result<T>?>(null)
+        val givenUp = com.rm.apogee.platform.AtomicInteger(0)
+        val ready = com.rm.apogee.platform.Latch()
+        server.runBetweenTicks {
+            if (givenUp.get() == 0) taken.set(runCatching(take))
+            ready.open()
+        }
+        // A stopped server never gets to it, and once its last tick is over the world is still.
+        val watching = job.invokeOnCompletion { ready.open() }
+        ready.await(waitMillis)
+        givenUp.set(1)
+        watching.dispose()
+        return (taken.get() ?: runCatching(take)).getOrThrow()
+    }
+
     private val cameraPosition = Vec3()
     private val cameraRotation = Quat.identity()
     /** The way the camera looks, body-fixed, for the effects, made once. */
@@ -944,6 +966,25 @@ class GameSession private constructor(
     /** Whether the flown craft is resting on the ground. */
     val controlledGrounded: Boolean get() = prediction.replica?.touchingGround == true
 
+    /** The world the flown craft is round and the one it targets, by id, or blank. */
+    val controlledBody: String get() = prediction.replica?.referenceBodyId ?: ""
+    val controlledTargetBody: String get() = localTargetBody
+
+    /** The moon the flown craft's path meets next, by id or blank: as it coasts, and after its planned burn. */
+    @Volatile var pathReaches: String = ""
+        private set
+    @Volatile var burnReaches: String = ""
+        private set
+
+    /** How near the path (after the planned burn, if there is one) passes the craft targeted, in metres, and when. NaN for none. */
+    @Volatile var passesTarget: Double = Double.NaN
+        private set
+    @Volatile var passesTargetAt: Double = Double.NaN
+        private set
+
+    /** Seconds until [passesTargetAt], or NaN. */
+    val passesTargetIn: Double get() = passesTargetAt - lastRenderTime
+
     /** Whether the flown craft is a founded base. */
     val controlledAnchored: Boolean get() = client.controlledVessel?.let { client.vessel(it) }?.anchored == true
 
@@ -1240,6 +1281,9 @@ class GameSession private constructor(
          */
         val meets: String?,
         val meetsAt: Double,
+        /** What it passes, that moon or else the craft targeted, and how near in metres. */
+        val passes: String? = meets,
+        val passesAt: Double = meetsAt,
         /** The auto-burn has it. */
         val auto: Boolean,
         /** Whether there's an autopilot to hand it to. A career has to unlock one. */
@@ -1352,11 +1396,19 @@ class GameSession private constructor(
         autopilotNote = replica?.control?.autopilotNote ?: ""
         val plan = planner.plan?.takeIf { it.bodyId == attractor.id }
         val burn = burnsOf(focus).firstOrNull()
+        pathReaches = plan?.current?.moonMet(system)?.bodyId ?: ""
+        val approach = plan?.approach?.takeIf { plan.targetOrbit != null }
+        passesTarget = approach?.distance ?: Double.NaN
+        passesTargetAt = approach?.time ?: Double.NaN
+        burnReaches = if (burn == null) "" else plan?.planned?.moonMet(system)?.bodyId ?: ""
         burnReadout = if (burn == null) null else {
             val duration = replica?.let { com.rm.apogee.core.world.Burns.duration(it, burn.deltaV) } ?: Double.NaN
             val left = replica?.let { r -> (r.burnVector.takeIf { !it.x.isNaN() }?.let { Vec3().setTo(it).subInPlace(r.burnApplied).length }) } ?: burn.deltaV
             val after = plan?.planned?.segments?.firstOrNull()
-            val met = plan?.planned?.segments?.drop(1)?.firstOrNull { it.bodyId != attractor.id && system.body(it.bodyId).parentId == attractor.id }
+            val met = plan?.planned?.moonMet(system)
+            val meets = met?.let { system.body(it.bodyId).displayName }
+            val meetsAt = met?.let { it.orbit.periapsis - system.body(it.bodyId).radius } ?: Double.NaN
+            val near = plan?.approach?.takeIf { met == null && plan.targetOrbit != null }
             BurnReadout(
                 startsIn = com.rm.apogee.core.world.Burns.startOf(burn, duration) - time,
                 burn = burn,
@@ -1364,8 +1416,10 @@ class GameSession private constructor(
                 duration = duration,
                 apoapsis = after?.orbit?.let { if (it.isBound) it.apoapsis - attractor.radius else Double.POSITIVE_INFINITY } ?: Double.NaN,
                 periapsis = after?.orbit?.let { it.periapsis - attractor.radius } ?: Double.NaN,
-                meets = met?.let { system.body(it.bodyId).displayName },
-                meetsAt = met?.let { it.orbit.periapsis - system.body(it.bodyId).radius } ?: Double.NaN,
+                meets = meets,
+                meetsAt = meetsAt,
+                passes = meets ?: near?.let { client.vessel(localTarget)?.name?.ifBlank { "Debris" } },
+                passesAt = near?.distance ?: meetsAt,
                 auto = localAutoBurn,
                 canAuto = autopilotAllowed && (replica == null || World.solidNote(replica) == null),
             )
@@ -2131,6 +2185,7 @@ class GameSession private constructor(
             target = client.vessel(localTarget)?.latest?.takeIf { it.referenceBodyId == focusState.referenceBodyId }
                 ?: bodyTarget(attractor, renderTime),
             targetName = client.vessel(localTarget)?.name ?: system.bodies[localTargetBody]?.displayName ?: placeTargetName(),
+            targetIsCraft = client.vessel(localTarget) != null,
             sasMode = if (localSas) localSasMode else null,
             condition = conditions[focus.id],
             defs = focus.design.parts.map { catalog[it.partId] },
@@ -6726,9 +6781,13 @@ class FlightTelemetry(
     /** Toward the target, or null for none. */
     val toTarget: Vec3? = null,
     val targetName: String? = null,
+    /** Whether the target is a craft, not a world or a place. */
+    val targetIsCraft: Boolean = false,
     val targetDistance: Double = 0.0,
     /** How fast the target is closing, in m/s. Positive when it's getting nearer. */
     val closingSpeed: Double = 0.0,
+    /** How fast it's moving past the target, whichever way, in m/s. */
+    val relativeSpeed: Double = 0.0,
     /** The direction of travel through the air, when it's in it and moving through it. */
     val throughAir: Vec3? = null,
     /** Where the nose points, in degrees clockwise from north. */
@@ -6815,6 +6874,7 @@ class FlightTelemetry(
             /** The target's last state, or null for none. */
             target: com.rm.apogee.core.world.VesselKinematics? = null,
             targetName: String? = null,
+            targetIsCraft: Boolean = false,
             sasMode: com.rm.apogee.core.world.SasMode? = null,
             /** Its parts' condition, as the server last said. */
             condition: com.rm.apogee.core.world.VesselCondition.Values? = null,
@@ -6860,7 +6920,8 @@ class FlightTelemetry(
             val moving = nav.velocity.length > 1.0
             val nose = state.rotation.rotate(Vec3.unitY(), Vec3())
             // Our motion toward it. Positive while the gap is shrinking.
-            val closing = if (target != null && nav.hasTarget) (state.velocity - target.velocity) dot nav.toTarget else 0.0
+            val past = if (target != null && nav.hasTarget) state.velocity - target.velocity else null
+            val closing = if (past != null) past dot nav.toTarget else 0.0
             val horizontalWind = wind.copy().addScaledInPlace(up, -(wind dot up))
             // Ahead is into the screen along the ground; looking straight down, the screen's top
             // edge. Without a view, the nose.
@@ -6909,8 +6970,10 @@ class FlightTelemetry(
                 radialOut = if (moving) nav.radialOut.copy() else null,
                 toTarget = if (nav.hasTarget) nav.toTarget.copy() else null,
                 targetName = if (nav.hasTarget) targetName else null,
+                targetIsCraft = nav.hasTarget && targetIsCraft,
                 targetDistance = nav.targetDistance,
                 closingSpeed = closing,
+                relativeSpeed = past?.length ?: 0.0,
                 throughAir = if (density > 1e-3 && throughAir.length > 5.0) throughAir.normalized() else null,
                 heading = com.rm.apogee.core.world.Navigation.heading(state.position, nose),
                 verticalSpeed = relative dot up,
@@ -6957,7 +7020,7 @@ class FlightTelemetry(
                 craftName = craftName, dynamicPressure = dynamicPressure, rotation = rotation, up = up,
                 prograde = prograde, airspeed = airspeed, windSpeed = windSpeed, windFrom = windFrom, windBearing = windBearing, inAir = inAir, airDepth = airDepth,
                 frame = frame, frameChosen = frameChosen, normal = normal, radialOut = radialOut, toTarget = toTarget,
-                targetName = targetName, targetDistance = targetDistance, closingSpeed = closingSpeed,
+                targetName = targetName, targetIsCraft = targetIsCraft, targetDistance = targetDistance, closingSpeed = closingSpeed, relativeSpeed = relativeSpeed,
                 throughAir = throughAir, heading = heading, verticalSpeed = verticalSpeed, sasMode = sasMode,
                 parts = parts, heat = heat, structure = structure, damaged = damaged, lost = lost,
                 depth = depth, belowFloor = belowFloor,

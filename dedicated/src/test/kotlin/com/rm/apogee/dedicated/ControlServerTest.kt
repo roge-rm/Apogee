@@ -40,7 +40,11 @@ class ControlServerTest {
 
     private val broadcasts = mutableListOf<String>()
     private val kicked = mutableListOf<String>()
-    private var stopRequested = false
+    @Volatile private var stopRequested = false
+    private val stopped = java.util.concurrent.CountDownLatch(1)
+
+    /** Holds a stop until it's opened. */
+    @Volatile private var stopGate: java.util.concurrent.CountDownLatch? = null
     private var saveCount = 0
 
     private val handler = object : ControlServer.ControlHandler {
@@ -74,7 +78,9 @@ class ControlServerTest {
         }
 
         override fun requestStop() {
+            stopGate?.await(10, java.util.concurrent.TimeUnit.SECONDS)
             stopRequested = true
+            stopped.countDown()
         }
     }
 
@@ -169,7 +175,21 @@ class ControlServerTest {
         assertFalse(stopRequested)
         val reply = call("stop")
         assertTrue(reply["ok"]!!.jsonPrimitive.boolean)
-        assertTrue(stopRequested)
+        assertTrue(stopped.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun `the reply to stop goes out before the stop`() {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        stopGate = gate
+        try {
+            val reply = java.util.concurrent.CompletableFuture.supplyAsync { call("stop") }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertTrue(reply["ok"]!!.jsonPrimitive.boolean)
+            assertFalse(stopRequested)
+        } finally {
+            gate.countDown()
+        }
+        assertTrue(stopped.await(10, java.util.concurrent.TimeUnit.SECONDS))
     }
 
     @Test

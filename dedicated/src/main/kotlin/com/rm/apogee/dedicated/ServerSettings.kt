@@ -19,6 +19,12 @@ class ServerSettings(
 ) {
     val worldFile: File get() = File(stateDirectory, "world.json")
 
+    /**
+     * Beside the control socket, and there only while the world is being played, for a container's
+     * healthcheck. The socket is up for a refused world too. Null with no control channel.
+     */
+    val readyFile: File? get() = controlSocket?.let { File(it.absoluteFile.parentFile, "ready") }
+
     fun describe(): String = buildString {
         appendLine("  name        $serverName")
         appendLine("  port        $port")

@@ -2,7 +2,6 @@ package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.filled.Paragliding
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.SignalWifiOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Whatshot
@@ -48,7 +48,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -107,6 +112,10 @@ fun StatusRow(
     /** How tall a detail can grow before it scrolls. */
     detailHeight: Dp,
     modifier: Modifier = Modifier,
+    /** The room beside the switches: how wide, and how far down it's clear above them, in pixels. Null for none in the way. */
+    beside: () -> IntSize? = { null },
+    /** How tall the rows can get before the goal is cut to its picture, in pixels. */
+    within: () -> Int = { Int.MAX_VALUE },
 ) {
     val telemetry = hud.telemetry
     val power = hud.power
@@ -197,10 +206,13 @@ fun StatusRow(
         hud.sharedWith?.let { other ->
             add(StatusChip("shared", Icons.Filled.People, pilotLabel(other, hud.sharedPilot), ApogeeColors.Accent, false, HudState.STATUS_SHARED))
         }
+        // Last, so it's the one squeezed when there are many.
+        hud.goal?.let { add(StatusChip("goal", Icons.Filled.PushPin, it.title, ApogeeColors.Data, false, HudState.STATUS_GOAL)) }
     }
     if (chips.isEmpty()) return
+    var high by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
     Box(modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        ChipRows(squeezeLast = chips.last().key == "goal", beside = beside, within = within, modifier = Modifier.onSizeChanged { high = it.height }) {
             for (chip in chips) Chip(chip, if (chip.danger) 1f else fadedAlpha) {
                 chip.tap?.let { it(); return@Chip }
                 val opens = chip.opens ?: return@Chip
@@ -213,7 +225,7 @@ fun StatusRow(
             // Over everything until tapped away.
             Popup(
                 alignment = Alignment.TopEnd,
-                offset = IntOffset(0, with(LocalDensity.current) { CHIP_HEIGHT.roundToPx() + 4.dp.roundToPx() }),
+                offset = IntOffset(0, with(LocalDensity.current) { high + 4.dp.roundToPx() }),
                 onDismissRequest = close,
                 properties = PopupProperties(focusable = true),
             ) {
@@ -224,6 +236,7 @@ fun StatusRow(
                     HudState.STATUS_BASE -> Detail {
                         BasePanel(base, service, actions.onFound, actions.onRefuel, onUnload = actions.onUnload, onRefine = actions.onRefine)
                     }
+                    HudState.STATUS_GOAL -> hud.goal?.let { Detail { GoalDetail(it) } }
                     HudState.STATUS_SHARED -> Detail {
                         SharedChooser(hud.sharedWith ?: "", hud.sharedPilot, { actions.onDockPilot(it); hud.statusOpen = null })
                     }
@@ -233,10 +246,69 @@ fun StatusRow(
     }
 }
 
+/**
+ * The chips against the right edge, in as many rows as they need. With [squeezeLast] the last one is
+ * cut short to stay in its row while it can still be read. See [StatusRow] for [beside].
+ */
+@Composable
+private fun ChipRows(squeezeLast: Boolean, beside: () -> IntSize?, within: () -> Int, modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { measurables, constraints ->
+        val gap = 6.dp.roundToPx()
+        val rowGap = 4.dp.roundToPx()
+        var shortest = SHORTEST_CHIP.roundToPx()
+        val wanted = measurables.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val high = measurables.maxOf { it.maxIntrinsicHeight(Constraints.Infinity) }
+        val widths = IntArray(wanted.size)
+        val rows = IntArray(wanted.size)
+        // Fills [widths] and [rows] for rows [most] wide, and gives how many it takes.
+        fun fill(most: Int): Int {
+            var used = 0
+            var row = 0
+            for (i in wanted.indices) {
+                val start = if (used == 0) 0 else used + gap
+                val left = most - start
+                widths[i] = minOf(wanted[i], most)
+                if (widths[i] > left) {
+                    if (squeezeLast && i == wanted.lastIndex && left >= shortest) widths[i] = left
+                    else { row++; used = 0 }
+                }
+                rows[i] = row
+                used = (if (used == 0) 0 else used + gap) + widths[i]
+            }
+            return row + 1
+        }
+        fun tall(count: Int) = count * high + (count - 1) * rowGap
+        val room = beside()
+        fun rowsNeeded(): Int {
+            val count = fill(constraints.maxWidth)
+            if (room == null || tall(count) <= room.height) return count
+            return fill(room.width.coerceIn(minOf(SHORTEST_CHIP.roundToPx(), constraints.maxWidth), constraints.maxWidth))
+        }
+        var count = rowsNeeded()
+        if (squeezeLast && count > 1 && tall(count) > within()) {
+            shortest = PICTURE_CHIP.roundToPx()
+            count = rowsNeeded()
+        }
+        val placed = measurables.mapIndexed { i, m -> m.measure(Constraints(maxWidth = widths[i])) }
+        val across = IntArray(count)
+        for (i in placed.indices) across[rows[i]] += placed[i].width + if (across[rows[i]] > 0) gap else 0
+        val wide = across.max()
+        layout(wide, tall(count)) {
+            var row = -1
+            var x = 0
+            for ((i, p) in placed.withIndex()) {
+                if (rows[i] != row) { row = rows[i]; x = wide - across[row] }
+                p.place(x, row * (high + rowGap) + (high - p.height) / 2)
+                x += p.width + gap
+            }
+        }
+    }
+}
+
 @Composable
 private fun Chip(chip: StatusChip, alpha: Float, onTap: () -> Unit) {
     Row(
-        Modifier
+        (if (chip.key == "crew") Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.CREW) else Modifier)
             .alpha(alpha)
             .clip(RoundedCornerShape(Dimens.CornerTight))
             .background(
@@ -253,7 +325,7 @@ private fun Chip(chip: StatusChip, alpha: Float, onTap: () -> Unit) {
         val ink = if (chip.solid) Color.White else chip.colour
         Icon(chip.icon, contentDescription = chip.key, tint = ink, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(4.dp))
-        Text(chip.text, style = TelemetryTextStyle, color = ink, maxLines = 1)
+        Text(chip.text, style = TelemetryTextStyle, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         chip.bar?.let { fill ->
             Spacer(Modifier.width(6.dp))
             Box(
@@ -278,7 +350,13 @@ private fun Detail(content: @Composable () -> Unit) {
     }
 }
 
-private val CHIP_HEIGHT = 26.dp
+internal val CHIP_HEIGHT = 26.dp
+
+/** The narrowest a chip's cut to: its picture and a word or so. */
+private val SHORTEST_CHIP = 96.dp
+
+/** A chip with only its picture. */
+private val PICTURE_CHIP = 29.dp
 private val PART_LIST_WIDTH = 260.dp
 
 /** Base name length on its chip. */

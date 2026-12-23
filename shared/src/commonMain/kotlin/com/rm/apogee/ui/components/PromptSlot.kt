@@ -73,6 +73,8 @@ fun PromptSlot(
     burnActions: BurnActions,
     actions: PromptActions,
     modifier: Modifier = Modifier,
+    /** The button or key for a tutorial step's control, or null for none to name. */
+    controlHint: (com.rm.apogee.game.tutorial.Control) -> String? = { null },
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         hud.tutorial?.let { line ->
@@ -83,7 +85,7 @@ fun PromptSlot(
                     Prompt(Icons.AutoMirrored.Filled.List, "TUTORIALS", ApogeeColors.Accent, actions.onTutorials)
                 }
             } else {
-                TutorialStepLine(line)
+                TutorialStepLine(line, hint = line.point?.let(controlHint))
             }
         }
         hud.banner?.let { banner ->
@@ -105,12 +107,10 @@ fun PromptSlot(
         BurnPanel(
             hud.burn, hud.landing, hud.mapMode, hud.autopilotNote, burnActions,
             window = hud.window, align = Alignment.CenterHorizontally, plannable = hud.mapPlannable, selection = hud.mapSelection,
-        )
-        if (hud.mapMode) {
             // Ore, water or currents on the map. Taps cycle through them and off.
-            if (hud.surveyedHere || hud.currentsHere) SurveyToggle(hud)
-            return@Column
-        }
+            under = { if (hud.surveyedHere || hud.currentsHere) SurveyToggle(hud) },
+        )
+        if (hud.mapMode) return@Column
         hud.approach?.let { ApproachChip(it) }
         hud.dock?.let { DockingPanel(it, emptyList(), {}) }
         val power = hud.power

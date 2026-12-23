@@ -3,6 +3,7 @@ package com.rm.apogee.game.tutorial
 /**
  * Where you've got to in [tutorial]. Each look at the craft checks only the step you're on. When it
  * holds (for its [Step.holdFor]) the step gets a tick, and [TICK_SECONDS] later the next one comes.
+ * A step can also send you back to an earlier one (see [Step.back]).
  */
 class TutorialRun(val tutorial: Tutorial) {
     /** The step you're on, or the step count once it's all done. */
@@ -16,7 +17,14 @@ class TutorialRun(val tutorial: Tutorial) {
         private set
 
     private var heldSince = Double.NaN
+    private var lostSince = Double.NaN
     private var tickedAt = Double.NaN
+
+    /** The control to light up for the step you're on, or null for none. */
+    private var pointing: Control? = null
+
+    /** What the step you're on says instead of its own words, or null. */
+    private var instead: String? = null
 
     val finished: Boolean get() = index >= tutorial.steps.size
 
@@ -25,7 +33,7 @@ class TutorialRun(val tutorial: Tutorial) {
         get() {
             val count = tutorial.steps.size
             if (finished) return TutorialLine(tutorial.title, count, count, ticked = true, finished = true)
-            return TutorialLine(tutorial.steps[index].text, index + 1, count, ticked = !tickedAt.isNaN(), finished = false)
+            return TutorialLine(instead ?: tutorial.steps[index].text, index + 1, count, ticked = !tickedAt.isNaN(), finished = false, point = pointing)
         }
 
     /** Takes a look at [view] at [now] seconds. Returns whether [line] changed. */
@@ -41,16 +49,42 @@ class TutorialRun(val tutorial: Tutorial) {
             tickedAt = Double.NaN
             heldSince = Double.NaN
             stepStart = view
+            begin(view)
             return true
         }
         val step = tutorial.steps[index]
         if (!step.check(view, this)) {
             heldSince = Double.NaN
-            return false
+            val back = step.back(view)?.takeIf { it in 0 until index }
+            if (back == null) lostSince = Double.NaN else if (lostSince.isNaN()) lostSince = now
+            if (back == null || now - lostSince < step.backFor) return show(step, view)
+            lostSince = Double.NaN
+            index = back
+            stepStart = view
+            begin(view)
+            return true
         }
+        lostSince = Double.NaN
         if (heldSince.isNaN()) heldSince = now
-        if (now - heldSince < step.holdFor) return false
+        if (now - heldSince < step.holdFor) return show(step, view)
         tickedAt = now
+        pointing = null
+        return true
+    }
+
+    private fun begin(view: TutorialView) {
+        pointing = null
+        instead = null
+        if (!finished) show(tutorial.steps[index], view)
+    }
+
+    /** Keeps up what [step] points at and says. True if either changed. */
+    private fun show(step: Step, view: TutorialView): Boolean {
+        val control = step.point(view)
+        val words = step.instead(view)
+        if (control == pointing && words == instead) return false
+        pointing = control
+        instead = words
         return true
     }
 
@@ -60,5 +94,5 @@ class TutorialRun(val tutorial: Tutorial) {
     }
 }
 
-/** One line of a tutorial on screen: the step's [text], which of how many, and whether it's done. */
-data class TutorialLine(val text: String, val number: Int, val count: Int, val ticked: Boolean, val finished: Boolean)
+/** One line of a tutorial on screen: the step's [text], which of how many, whether it's done, and the control to light up. */
+data class TutorialLine(val text: String, val number: Int, val count: Int, val ticked: Boolean, val finished: Boolean, val point: Control? = null)

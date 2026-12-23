@@ -112,6 +112,9 @@ async def state(request: Request):
 
     try:
         status = await asyncio.to_thread(control.status)
+        # Up, but it won't play its world, and says why.
+        if not status.get("running", True):
+            return JSONResponse({"running": False, "refused": True, "reason": status.get("reason", "")})
         players = await asyncio.to_thread(control.players)
         log_lines = await asyncio.to_thread(control.log, 150)
     except ServerDown as down:

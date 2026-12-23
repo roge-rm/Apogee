@@ -287,12 +287,17 @@ private fun worldKey(app: ApogeeApp, event: KeyEvent): Boolean {
 }
 
 /** The browser's code for [key], which is what the app goes by. */
-private fun keyCode(key: Key): String? = when (key) {
+internal fun keyCode(key: Key): String? = when (key) {
     Key.DirectionUp -> "ArrowUp"
     Key.DirectionDown -> "ArrowDown"
     Key.DirectionLeft -> "ArrowLeft"
     Key.DirectionRight -> "ArrowRight"
     Key.Spacebar -> "Space"
+    Key.Period -> "Period"
+    Key.Comma -> "Comma"
+    Key.One -> "Digit1"
+    Key.Two -> "Digit2"
+    Key.Three -> "Digit3"
     Key.Delete -> "Delete"
     Key.Backspace -> "Backspace"
     Key.ShiftLeft -> "ShiftLeft"

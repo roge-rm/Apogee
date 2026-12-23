@@ -145,6 +145,14 @@ class MainActivity : ComponentActivity(), AppHost {
         return super.dispatchGenericMotionEvent(event)
     }
 
+    /** A list opened over the flight has the buttons now, and gets their releases too. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus || !::app.isInitialized) return
+        gamepad.clear()
+        app.pad.update(gamepad.state)
+    }
+
     /** Controllers coming and going, for the settings, and so a pulled one doesn't stay held. */
     private val controllers = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = refreshController()

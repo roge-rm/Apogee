@@ -79,6 +79,8 @@ class ApogeeApp(private val host: AppHost) {
 
     /** The player's career, for the Play and Program screens. Null in the sandbox. */
     private var careerState by mutableStateOf<com.rm.apogee.core.career.CareerState?>(null)
+    /** The feat pinned in the chosen career, for the same screens. */
+    private var careerGoal by mutableStateOf<com.rm.apogee.core.career.Feat?>(null)
     private var worldFirsts by mutableStateOf(emptyList<com.rm.apogee.core.career.WorldFirst>())
 
     /**
@@ -103,6 +105,7 @@ class ApogeeApp(private val host: AppHost) {
     private fun setSoloWorld(opened: OpenedUniverse?) {
         soloWorld = opened?.world
         soloRefusal = opened?.refusal
+        savePointSlot = null
     }
 
     private var renderer: GlRenderer? = null
@@ -137,6 +140,8 @@ class ApogeeApp(private val host: AppHost) {
     private class SavePoint(val save: com.rm.apogee.core.world.WorldSave, val vessel: Long?, val at: String)
     /** Each world's save point, by its slot id, once read. */
     private val savePoints = HashMap<String, SavePoint?>()
+    /** The slot id of the world being played, once looked up. Null again when that world changes. */
+    private var savePointSlot: String? = null
 
     /** The world just before this launch, and what launched from where. Null if not a solo launch. */
     private class LaunchPoint(val save: com.rm.apogee.core.world.WorldSave, val design: CraftDesign?, val site: String?)
@@ -272,7 +277,7 @@ class ApogeeApp(private val host: AppHost) {
         override fun used() { hudState.padActive = true }
     }
 
-    /** What a controller button does once, as it goes down. */
+    /** What a controller button or a key does once, as it goes down. */
     private fun padAction(action: com.rm.apogee.input.PadAction) {
         val current = session ?: return
         val power = hudState.power
@@ -281,6 +286,7 @@ class ApogeeApp(private val host: AppHost) {
             com.rm.apogee.input.PadAction.THROTTLE_FULL -> onThrottleChange(1f)
             com.rm.apogee.input.PadAction.THROTTLE_CUT -> onThrottleChange(0f)
             com.rm.apogee.input.PadAction.SAS -> onToggleSas()
+            com.rm.apogee.input.PadAction.SAS_LIST -> if (!hudState.panelOpen && hudState.telemetry.destroyed == null) hudState.sasPickerOpen = true
             com.rm.apogee.input.PadAction.RCS -> onToggleRcs()
             com.rm.apogee.input.PadAction.STICK_MODE -> if (hudState.rcsArmed) onStickMode(!hudState.rcsSlide)
             com.rm.apogee.input.PadAction.STEERING -> onSteering(!hudState.steerByScreen)
@@ -310,10 +316,9 @@ class ApogeeApp(private val host: AppHost) {
             com.rm.apogee.input.PadAction.MAP_FOCUS -> onMapFocus()
             com.rm.apogee.input.PadAction.MAP_PICK -> session?.let { s -> s.mapPickCentre(gestures.width, gestures.height) }
             com.rm.apogee.input.PadAction.CAMERA_MODE -> if (!hudState.mapMode) onCameraMode()
-            com.rm.apogee.input.PadAction.WARP_FASTER, com.rm.apogee.input.PadAction.WARP_SLOWER -> {
-                if (!hudState.warpAllowed) return
-                val next = com.rm.apogee.input.PadInput.warpStep(
-                    hudState.warpRequested, action == com.rm.apogee.input.PadAction.WARP_FASTER, WARP_STEPS,
+            com.rm.apogee.input.PadAction.WARP_FASTER, com.rm.apogee.input.PadAction.WARP_SLOWER, com.rm.apogee.input.PadAction.WARP_NORMAL -> {
+                val next = com.rm.apogee.input.FlightKeys.warpRate(
+                    action, hudState.warpRequested, hudState.warpAllowed, hudState.canPause, WARP_STEPS,
                 ) ?: return
                 scope.launch { current.setWarp(next) }
             }
@@ -418,7 +423,8 @@ class ApogeeApp(private val host: AppHost) {
                         ::navigateTo, settings.launchTime, { settings.launchTime = it },
                         career = careerMode,
                         onCareer = ::switchMode,
-                        insight = careerState?.insight,
+                        program = careerState,
+                        pinned = careerGoal,
                         networked = host.networked,
                         worldName = worldsShown.firstOrNull { it.id == currentSlot.id }?.name ?: currentSlot.name,
                         onBack = ::goBack,
@@ -429,8 +435,8 @@ class ApogeeApp(private val host: AppHost) {
                         career = careerMode,
                         actions = com.rm.apogee.ui.screens.WorldActions(
                             onPlay = ::playWorld,
-                            onNew = { name -> playWorld(worldSlots.create(name)) },
-                            onRename = { slot, name -> worldSlots.rename(slot, name); refreshWorlds() },
+                            onNew = ::newWorld,
+                            onRename = ::renameWorld,
                             onDelete = ::deleteWorld,
                             onExport = ::exportWorld,
                             onImport = { host.pickSharedCraft() },
@@ -449,6 +455,8 @@ class ApogeeApp(private val host: AppHost) {
                                 refreshProgram()
                                 refused
                             },
+                            pinned = careerGoal,
+                            onPin = { feat -> pin(currentSlot.id, feat); careerGoal = pinnedIn(currentSlot.id, state) },
                             onClose = ::goBack,
                         )
                     }
@@ -604,6 +612,7 @@ class ApogeeApp(private val host: AppHost) {
                         onExit = { navigateTo(if (tutorialFlight) AppScreen.TUTORIALS else AppScreen.PLAY) },
                         onAssembly = if (session?.assemblyDesign != null) ::returnToAssembly else null,
                         onSettings = { releaseKeys(); gestures.cancel(); flightSettingsOpen = true },
+                        controlHint = ::controlHint,
                         onTutorialKeep = { tutorialRun = null; hudState.tutorial = null },
                         onTutorials = { navigateTo(AppScreen.TUTORIALS) },
                         rewind = com.rm.apogee.ui.screens.RewindActions(
@@ -625,6 +634,10 @@ class ApogeeApp(private val host: AppHost) {
                             }
                             if (why == null) session?.let { s -> scope.launch { s.unlock(id) } }
                             why
+                        },
+                        onPin = { feat ->
+                            flownCareer?.let { pin(it, feat) }
+                            hudState.goal = goalInFlight(hudState.career)
                         },
                         crewActions = com.rm.apogee.ui.components.CrewActions(
                             onEva = { id -> session?.let { s -> scope.launch { s.eva(id) } }; hudState.statusOpen = null },
@@ -902,13 +915,42 @@ class ApogeeApp(private val host: AppHost) {
         worldsShown = worldSlots.list()
     }
 
+    /**
+     * Runs [change] to the worlds kept, or says [failed] if it can't be done. Throwable, since a
+     * full browser storage throws one that isn't an Exception.
+     */
+    private fun changeWorlds(failed: String, change: () -> Unit): Boolean = try {
+        change()
+        true
+    } catch (e: Throwable) {
+        Log.w(TAG, "$failed: ${e.message}")
+        host.toast(failed)
+        false
+    }
+
+    /** Runs [set] on a setting. With no room to keep it, it only lasts until the app closes. */
+    private fun rememberSetting(set: () -> Unit) {
+        runCatching(set).onFailure { Log.w(TAG, "Couldn't keep a setting: ${it.message}") }
+    }
+
+    private fun newWorld(name: String) {
+        var made: com.rm.apogee.core.world.WorldSlots.Slot? = null
+        changeWorlds("Couldn't make that universe") { made = worldSlots.create(name) }
+        made?.let(::playWorld) ?: refreshWorlds()
+    }
+
+    private fun renameWorld(slot: com.rm.apogee.core.world.WorldSlots.Slot, name: String) {
+        changeWorlds("Couldn't rename ${slot.name}") { worldSlots.rename(slot, name) }
+        refreshWorlds()
+    }
+
     /** Plays [slot] from now on: the world being played is saved and let go. */
     private fun playWorld(slot: com.rm.apogee.core.world.WorldSlots.Slot) {
         if (session != null) return
         cancelQuickPreparation()
         saveSoloWorld()
         setSoloWorld(null)
-        if (careerMode) settings.careerWorld = slot.id else settings.sandboxWorld = slot.id
+        rememberSetting { if (careerMode) settings.careerWorld = slot.id else settings.sandboxWorld = slot.id }
         refreshProgram()
         refreshWorlds()
     }
@@ -917,10 +959,18 @@ class ApogeeApp(private val host: AppHost) {
         if (session != null) return
         val playing = slot.id == currentSlot.id
         if (playing) setSoloWorld(null)
-        saver.delete(savePointKey(slot.id)) { saver.delete(slot.id) { worldSlots.delete(slot) } }
+        val gone = changeWorlds("Couldn't delete ${slot.name}") {
+            saver.delete(savePointKey(slot.id)) { saver.delete(slot.id) { worldSlots.delete(slot) } }
+        }
         savePoints.remove(slot.id)
+        if (gone) pin(slot.id, null)
         // Gone, so back to the first, which a delete only empties.
-        if (playing) playWorld(worldSlots.list().first()) else refreshWorlds()
+        if (playing && gone) playWorld(worldSlots.list().first())
+        else {
+            // Still there, and read again as it is now.
+            if (playing) refreshProgram()
+            refreshWorlds()
+        }
     }
 
     /** Sends [slot]'s save, the world being played saved first. */
@@ -947,12 +997,15 @@ class ApogeeApp(private val host: AppHost) {
             )
         }
         val career = save.mode == com.rm.apogee.core.world.WorldSave.MODE_CAREER
-        if (career != careerMode) switchMode(career)
+        val slots = if (career) careerSlots else sandboxSlots
         val base = worldNameFrom(fileName) ?: if (career) "Opened career" else "Opened universe"
-        val taken = worldSlots.list().map { it.name }.toSet()
+        val taken = slots.list().map { it.name }.toSet()
         val name = generateSequence(2) { it + 1 }.map { "$base ($it)" }.let { more -> if (base in taken) more.first { it !in taken } else base }
-        val slot = worldSlots.create(name)
-        worldSlots.store(slot).save(save).onFailure { return host.toast("Couldn't keep that universe: ${it.message}") }
+        var made: com.rm.apogee.core.world.WorldSlots.Slot? = null
+        changeWorlds("Couldn't keep that universe") { made = slots.create(name, save) }
+        val slot = made ?: return
+        savePoints.remove(slot.id)
+        if (career != careerMode) switchMode(career)
         playWorld(slot)
         navigateTo(AppScreen.WORLDS)
         host.toast("Opened as ${slot.name}")
@@ -1352,26 +1405,60 @@ class ApogeeApp(private val host: AppHost) {
         scope.launch { current.setAttitude(pitch, yaw, roll) }
     }
 
+    /** The button or key that works [control] with what's in hand, or null for touch only. */
+    private fun controlHint(control: com.rm.apogee.game.tutorial.Control): String? {
+        val action = control.action ?: return null
+        if (hudState.padActive) return padConfig.bindings.buttonFor(com.rm.apogee.input.PadLayer.FLYING, action)?.label?.substringBefore(" (")
+        return if (hudState.keyboardFirst) com.rm.apogee.input.FlightKeys.label(action) else null
+    }
+
     // --- a keyboard ------------------------------------------------------------
 
     private val keysDown = HashSet<String>()
+
+    /** Keys pressed or held while a panel had the keyboard. They do nothing until they're let go, since a held key repeats. */
+    private val panelKeys = HashSet<String>()
     private var throttleKeysAt = 0L
+
+    /** The SAS key, which toggles on a tap and opens the list held. */
+    private val sasKey = com.rm.apogee.input.HeldKey()
 
     /**
      * A key [down] or up, by code ("KeyW", "Space", "ShiftLeft"). In flight: W/S pitch, A/D yaw,
-     * Q/E roll, Shift/Ctrl throttle up and down, Z/X full or off, Space stages, and M, T, R, B, G
-     * and F are map, stability, thrusters, brakes, gear and flaps. True if it was used.
+     * Q/E roll, Shift/Ctrl throttle up and down, and the rest are in [com.rm.apogee.input.FlightKeys].
+     * Where the controller works the menus (see [padMode]), the keys leave the craft alone too.
+     * True if it was used.
      */
     fun key(code: String, down: Boolean): Boolean {
         if (buildingKeys) return buildingKey(code, down)
         if (appScreen != AppScreen.FLIGHT || session == null) {
             keysDown.clear()
+            panelKeys.clear()
             return false
         }
-        // Typing in chat isn't flying.
-        if (hudState.chatOpen || flightSettingsOpen) {
-            releaseKeys()
+        // Typing isn't flying, nor is working a panel.
+        if (keysElsewhere) {
+            leaveKeys()
+            if (down) panelKeys.add(code) else panelKeys.remove(code)
             return false
+        }
+        val stale = code in panelKeys
+        if (!down) panelKeys.remove(code)
+        if (stale) return true
+        val sasCode = com.rm.apogee.input.FlightKeys.action(code, hudState.isSuit) == com.rm.apogee.input.PadAction.SAS
+        // The list has the keyboard while it's open. SAS again closes it.
+        if (hudState.sasPickerOpen) {
+            letGoKeys()
+            if (sasCode && (if (down) sasKey.press(System.nanoTime()) else { sasKey.release(); false })) {
+                sasKey.used()
+                hudState.sasPickerOpen = false
+            }
+            return sasCode
+        }
+        if (sasCode) {
+            if (down) sasKey.press(System.nanoTime())
+            else if (sasKey.release()) padAction(com.rm.apogee.input.PadAction.SAS)
+            return true
         }
         val was = code in keysDown
         if (down) keysDown.add(code) else keysDown.remove(code)
@@ -1384,18 +1471,10 @@ class ApogeeApp(private val host: AppHost) {
             }
             "KeyQ", "KeyE" -> onRoll(axis("KeyE", "KeyE", "KeyQ", "KeyQ"))
             "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight" -> throttleKeysAt = 0L
-            "KeyZ" -> if (pressed) onThrottleChange(1f)
-            "KeyX" -> if (pressed) onThrottleChange(0f)
-            "Space" -> if (pressed) onStage()
-            "KeyM" -> if (pressed) onToggleMap()
-            "KeyV" -> if (pressed) onSteering(!hudState.steerByScreen)
-            "KeyC" -> if (pressed) onCameraMode()
-            "KeyT" -> if (pressed) onToggleSas()
-            "KeyR" -> if (pressed) onToggleRcs()
-            "KeyB" -> if (pressed) onToggleBrakes()
-            "KeyG" -> if (pressed) onToggleGear()
-            "KeyF" -> if (pressed) onToggleFlaps()
-            else -> return false
+            else -> {
+                val action = com.rm.apogee.input.FlightKeys.action(code, hudState.isSuit) ?: return false
+                if (pressed) padAction(action)
+            }
         }
         return true
     }
@@ -1418,8 +1497,27 @@ class ApogeeApp(private val host: AppHost) {
         return builderSession?.applyKey(key) == true
     }
 
+    /** Whether a panel or the chat has the keyboard, or there's nothing to fly. The SAS list doesn't count, having keys of its own. */
+    private val keysElsewhere: Boolean
+        get() = hudState.chatOpen || com.rm.apogee.ui.components.Typing.active ||
+            !hudState.sasPickerOpen && padMode() != com.rm.apogee.input.PadMode.FLIGHT
+
+    /** Lets go of the craft, and of the keys down until they're pressed again. */
+    private fun leaveKeys() {
+        panelKeys.addAll(keysDown)
+        sasKey.clear()
+        letGoKeys()
+    }
+
     /** Lets go of every key, when the window loses the keyboard and key-ups won't come. */
     fun releaseKeys() {
+        panelKeys.clear()
+        sasKey.clear()
+        letGoKeys()
+    }
+
+    /** Stops flying by the keys that are down. */
+    private fun letGoKeys() {
         if (keysDown.isEmpty()) return
         keysDown.clear()
         if (session != null) {
@@ -1667,6 +1765,11 @@ class ApogeeApp(private val host: AppHost) {
         } else {
             flyingSolo = pendingMode is SessionMode.Solo
             tutorialFlight = pendingMode is SessionMode.Tutorial
+            flownCareer = when (pendingMode) {
+                is SessionMode.Tutorial -> null
+                is SessionMode.Joined -> lastJoin?.let { "${it.host}:${it.port}" }
+                else -> currentSlot.id
+            }
             // Flown in this device's own world, so it's the one to save.
             val keepsWorld = flyingSolo || pendingMode is SessionMode.Host
             if (flyingSolo && !rewinding) {
@@ -1906,7 +2009,7 @@ class ApogeeApp(private val host: AppHost) {
         saveSoloWorld()
         setSoloWorld(null)
         careerMode = career
-        settings.careerMode = career
+        rememberSetting { settings.careerMode = career }
         refreshProgram()
         refreshWorlds()
         if (!career && appScreen in quickMenus) refreshQuickLaunch()
@@ -1916,15 +2019,48 @@ class ApogeeApp(private val host: AppHost) {
     private fun refreshProgram() {
         val program = if (careerMode) openSoloWorld().program else null
         careerState = program?.careerOf(settings.clientId)
+        careerGoal = careerState?.let { pinnedIn(currentSlot.id, it) }
         worldFirsts = program?.firsts?.toList() ?: emptyList()
     }
 
-    /** Writes the solo world now, on this thread. */
-    private fun saveSoloWorld() {
+    /**
+     * What the career being flown keeps its pinned feat by: its universe here, or a joined game's
+     * address. Null in a tutorial.
+     */
+    private var flownCareer: String? = null
+
+    private fun pinnedIn(career: String, state: com.rm.apogee.core.career.CareerState) =
+        com.rm.apogee.core.career.CareerPins.parse(settings.careerPins).pinned(career, state)
+
+    private fun goalInFlight(state: com.rm.apogee.core.career.CareerState?) =
+        flownCareer?.let { career -> state?.let { pinnedIn(career, it) } }
+
+    /** Pins [feat] in [career], or nothing with null. */
+    private fun pin(career: String, feat: com.rm.apogee.core.career.Feat?) {
+        val pins = com.rm.apogee.core.career.CareerPins.parse(settings.careerPins).with(career, feat).toString()
+        if (pins != settings.careerPins) rememberSetting { settings.careerPins = pins }
+    }
+
+    /** Writes the solo world now, on this thread. With a flight still going, see [saveFlight]. */
+    private fun saveSoloWorld() = saveSoloWorld { it.save() }
+
+    /**
+     * Writes the solo world before this returns, taken between [running]'s ticks, for when the
+     * flight is ending or the app may be closed right after.
+     */
+    private fun saveFlight(running: GameSession) = saveSoloWorld { world ->
+        // On one thread it's never in the middle of a tick.
+        if (host.oneThread) world.save() else running.takeBetweenTicks(TICK_WAIT_MILLIS) { world.save() }
+    }
+
+    private fun saveSoloWorld(take: (World) -> com.rm.apogee.core.world.WorldSave) {
         val world = soloWorld ?: return
         if (soloRefusal != null) return
         val store = soloWorldStore
-        tellOutcome(saver.write(currentSlot.id, saver.ticket()) { store.save(world.save()).getOrThrow() })
+        val slot = currentSlot.id
+        val ticket = saver.ticket()
+        val taken = runCatching { take(world) }
+        tellOutcome(saver.write(slot, ticket) { store.save(taken.getOrThrow()).getOrThrow() })
     }
 
     /**
@@ -1983,7 +2119,7 @@ class ApogeeApp(private val host: AppHost) {
         autosave = scope.launch {
             var busy = false
             while (true) {
-                kotlinx.coroutines.delay(if (host.oneThread) ONE_THREAD_AUTOSAVE_MILLIS else AUTOSAVE_MILLIS)
+                kotlinx.coroutines.delay(host.autosaveMillis)
                 // Out of sight it was saved on the way, and only a hosted game goes on.
                 if (busy || session !== running || (running.hiddenFromView && !running.hostingOthers)) continue
                 busy = true
@@ -1999,9 +2135,9 @@ class ApogeeApp(private val host: AppHost) {
     /** What [saver] knows a world's save point by. */
     private fun savePointKey(slot: String) = "$slot-savepoint"
 
-    /** This world's save point, read from disk the first time it's asked for. */
+    /** This world's save point, read from disk the first time it's asked for. Asked for every frame. */
     private fun currentSavePoint(): SavePoint? {
-        val slot = currentSlot.id
+        val slot = savePointSlot ?: currentSlot.id.also { savePointSlot = it }
         if (savePoints.containsKey(slot)) return savePoints[slot]
         val point = runCatching {
             val save = savePointStore().load().getOrThrow()
@@ -2081,9 +2217,10 @@ class ApogeeApp(private val host: AppHost) {
         // Before tearing the session down. A tutorial's world isn't kept.
         leaving = true
         try {
-            if (session != null && !tutorialFlight) {
+            val running = session
+            if (running != null && !tutorialFlight) {
                 try {
-                    saveSoloWorld()
+                    saveFlight(running)
                 } catch (e: Throwable) {
                     // Leaving goes on whatever the save does.
                     Log.w(TAG, "Could not save the universe: ${e.message}")
@@ -2279,7 +2416,8 @@ class ApogeeApp(private val host: AppHost) {
                 applyResolution(glRenderer, session)
                 hudState.frameTimeMillis = glRenderer.lastFrameTimeNanos.get() / 1_000_000f
 
-                if (keysDown.isNotEmpty()) throttleKeys(System.nanoTime())
+                if (keysDown.isNotEmpty()) { if (keysElsewhere) leaveKeys() else throttleKeys(System.nanoTime()) }
+                if (sasKey.held(System.nanoTime())) padAction(com.rm.apogee.input.PadAction.SAS_LIST)
                 pad.tick(
                     System.nanoTime(), padMode(),
                     when {
@@ -2370,7 +2508,14 @@ class ApogeeApp(private val host: AppHost) {
                         }
                     }
                     hudState.ownedCraft = current.ownedCraftCount
-                    current.career.let { if (it != hudState.career) hudState.career = it }
+                    current.career.let {
+                        if (it != hudState.career) {
+                            hudState.career = it
+                            hudState.goal = goalInFlight(it)
+                            // Earned while it was open, so nothing's left to close it.
+                            if (hudState.goal == null && hudState.statusOpen == HudState.STATUS_GOAL) hudState.statusOpen = null
+                        }
+                    }
                     current.worldFirsts.let { if (it != hudState.worldFirsts) hudState.worldFirsts = it }
                     hudState.hasWheels = current.controlledHasWheels
                     hudState.hasRcs = current.controlledHasRcs
@@ -2455,7 +2600,7 @@ class ApogeeApp(private val host: AppHost) {
 
     /**
      * Saves the solo world whenever the app goes out of sight, since Android can kill a
-     * backgrounded app and a closed tab is gone. In flight it's taken between ticks.
+     * backgrounded app and a closed tab is gone. It's written before this returns.
      */
     fun hidden() {
         builderSession?.saveWorking()
@@ -2464,12 +2609,8 @@ class ApogeeApp(private val host: AppHost) {
             if (running.hostingOthers) hostInBackground(running)
         }
         if (tutorialFlight && session != null) return
-        val world = soloWorld ?: return
         val running = session
-        // In flight the server is still stepping it. On one thread it never is just now, and a page
-        // that's closing won't run anything later.
-        if (running == null || host.oneThread) saveSoloWorld()
-        else saveBetweenTicks(running, world)
+        if (running != null) saveFlight(running) else saveSoloWorld()
     }
 
     /** Back from the background. */
@@ -2498,9 +2639,8 @@ class ApogeeApp(private val host: AppHost) {
     }
 
     private companion object {
-        /** How often a world being flown is saved, and on one thread, where it holds up the game, in ms. */
-        const val AUTOSAVE_MILLIS = 60_000L
-        const val ONE_THREAD_AUTOSAVE_MILLIS = 180_000L
+        /** How long a save waits for a gap between ticks before taking the world as it is, in ms. */
+        const val TICK_WAIT_MILLIS = 2_000L
 
         /** How long a hosted game out of sight waits with nobody in before it closes, and how often its notice changes, in ms. */
         const val ALONE_MILLIS = 5L * 60_000L

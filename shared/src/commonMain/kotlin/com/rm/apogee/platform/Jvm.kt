@@ -41,6 +41,15 @@ expect class AtomicReference<T>(initial: T) {
     fun compareAndSet(expected: T, value: T): Boolean
 }
 
+/** Something one thread waits for another to do. */
+expect class Latch() {
+    /** Lets go whoever's waiting, and anyone who waits later. */
+    fun open()
+
+    /** Waits up to [millis] for [open]. In a browser nothing else can run meanwhile, so it doesn't wait. */
+    fun await(millis: Long)
+}
+
 /** Random numbers split off a seed, as `java.util.SplittableRandom` makes them. */
 expect class SplittableRandom(seed: Long) {
     fun nextDouble(): Double

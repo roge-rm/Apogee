@@ -26,6 +26,9 @@ data class TutorialView(
     val burnPlanned: Boolean = false,
     val chute: String? = null,
     val brakes: Boolean = false,
+    val rcsArmed: Boolean = false,
+    /** Fuel left in the stage burning now, 0 to 1. */
+    val stageFuel: Double = 1.0,
     val afloat: Boolean = false,
     val grounded: Boolean = false,
     val anchored: Boolean = false,
@@ -35,11 +38,34 @@ data class TutorialView(
     val targetName: String? = null,
     val targetDistance: Double = 0.0,
     val closingSpeed: Double = 0.0,
+    /** How fast it's moving past the target, whichever way, and whether the navball reads against it. */
+    val relativeSpeed: Double = 0.0,
+    val navTarget: Boolean = false,
+    /** How near its path, or the planned burn's, passes the craft targeted, in metres, and in how many seconds. NaN for none. */
+    val passes: Double = Double.NaN,
+    val passesIn: Double = Double.NaN,
+    /** The world it's round, by id, and the world targeted. */
+    val body: String = "",
+    val targetBody: String = "",
+    /** The moon its path meets next, by id: as it coasts, and after the planned burn. */
+    val reaches: String = "",
+    val burnReaches: String = "",
+    /** How high the planned burn passes over that moon, in metres, below 0 to hit it. NaN for none. */
+    val burnPasses: Double = Double.NaN,
+    /** Seconds until the planned burn starts, negative once it has. NaN for none. */
+    val burnIn: Double = Double.NaN,
+    /** What's left of it, in m/s. NaN for none. */
+    val burnLeft: Double = Double.NaN,
+    /** Legs and gear out. */
+    val gear: Boolean = false,
     /** In the Vehicle Assembly instead of flying, and what's been built. */
     val builder: BuilderView? = null,
 ) {
     /** Stopped on the ground or the water. */
     val resting: Boolean get() = (grounded || afloat) && surfaceSpeed < 1.0
+
+    /** Whether the target is a craft. */
+    val targetCraft: Boolean get() = targetName != null && targetBody.isEmpty()
 
     companion object {
         /** The craft being flown, from [hud] and [session]. */
@@ -68,6 +94,8 @@ data class TutorialView(
                 burnPlanned = hud.burn != null,
                 chute = hud.chute,
                 brakes = hud.brakes,
+                rcsArmed = hud.rcsArmed,
+                stageFuel = hud.stages.firstOrNull { it.current }?.fuelFraction?.toDouble() ?: 1.0,
                 afloat = hud.afloat,
                 grounded = session.controlledGrounded,
                 anchored = session.controlledAnchored,
@@ -77,6 +105,18 @@ data class TutorialView(
                 targetName = t.targetName,
                 targetDistance = t.targetDistance,
                 closingSpeed = t.closingSpeed,
+                relativeSpeed = t.relativeSpeed,
+                navTarget = t.frame == com.rm.apogee.core.world.NavFrame.TARGET,
+                passes = session.passesTarget,
+                passesIn = session.passesTargetIn,
+                body = session.controlledBody,
+                targetBody = session.controlledTargetBody,
+                reaches = session.pathReaches,
+                burnReaches = session.burnReaches,
+                burnPasses = hud.burn?.meetsAt ?: Double.NaN,
+                burnIn = hud.burn?.startsIn ?: Double.NaN,
+                burnLeft = hud.burn?.left ?: Double.NaN,
+                gear = hud.power?.gear == true,
             )
         }
     }

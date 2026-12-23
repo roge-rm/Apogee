@@ -2,6 +2,7 @@ package com.rm.apogee.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -29,9 +30,9 @@ import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
 
-/** A tutorial's step: which of how many, what to do, and a tick once it's done. */
+/** A tutorial's step: which of how many, what to do with the button or key for it, and a tick once it's done. */
 @Composable
-fun TutorialStepLine(line: TutorialLine, modifier: Modifier = Modifier) {
+fun TutorialStepLine(line: TutorialLine, modifier: Modifier = Modifier, hint: String? = null) {
     val tick by animateFloatAsState(if (line.ticked) 1f else 0f, label = "tutorial tick")
     Row(
         modifier
@@ -47,7 +48,21 @@ fun TutorialStepLine(line: TutorialLine, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             color = if (line.ticked) ApogeeColors.Prograde else Color.White,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (hint != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                hint,
+                style = TelemetryTextStyle,
+                fontWeight = FontWeight.Bold,
+                color = ApogeeColors.Caution,
+                maxLines = 1,
+                modifier = Modifier
+                    .border(1.dp, ApogeeColors.Caution, RoundedCornerShape(Dimens.CornerTight))
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+        }
         if (tick > 0f) {
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Filled.Check, contentDescription = "Done", tint = ApogeeColors.Prograde, modifier = Modifier.size(20.dp).scale(tick))

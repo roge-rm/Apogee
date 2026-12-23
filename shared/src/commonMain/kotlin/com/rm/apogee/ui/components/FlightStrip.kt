@@ -50,7 +50,8 @@ data class StripField(val label: String, val value: String, val colour: Color = 
  * - Under the sea: depth, height off the floor, climb, and speed in tenths.
  * - On the water or driving: speed, wind and heading. Height and climb mean nothing there.
  *
- * A target takes the last place with its distance, and so do lift and a current. A dangerous load
+ * A target takes the last place with its distance, and so do lift and a current. Out of the air near
+ * a craft targeted, how fast it's closing goes before that, for time to apoapsis. A dangerous load
  * of air always shows. Under sail the wind always shows, since a sail goes by it.
  */
 fun stripFields(
@@ -130,7 +131,11 @@ fun stripFields(
         out += StripField("CURRENT", "%.1f %s".format(current.first, compassPoint(current.second)), CURRENT_COLOUR)
     }
     if (t.targetName != null) {
-        if (out.size >= MAX_FIELDS) out.removeAt(out.lastIndex)
+        val meeting = t.targetIsCraft && t.targetDistance < CLOSING_BELOW && out.firstOrNull()?.label == "AP"
+        // Leaves the high and low points.
+        if (meeting) while (out.size > 2) out.removeAt(out.lastIndex)
+        else if (out.size >= MAX_FIELDS) out.removeAt(out.lastIndex)
+        if (meeting) out += StripField("CLS", (if (t.closingSpeed >= 0) "" else "\u2212") + "%.1f".format(abs(t.closingSpeed)), TARGET_COLOUR)
         out += StripField("DST", formatDistance(t.targetDistance), TARGET_COLOUR)
     }
     // The air's push, while it's pushing: amber as it builds, red where parts start to strain.
@@ -166,6 +171,8 @@ fun FlightStrip(
     onSurface: Boolean = false,
     /** Numbers per line. */
     perLine: Int = MAX_FIELDS + 1,
+    /** Less space between the numbers. */
+    squeezed: Boolean = false,
 ) {
     Column(modifier, horizontalAlignment = Alignment.End) {
         Row(
@@ -182,7 +189,7 @@ fun FlightStrip(
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.End) {
                 for (line in stripFields(telemetry, current, sailing, lift, onSurface).chunked(perLine.coerceAtLeast(1))) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(if (squeezed) FIELD_GAP - 4.dp else FIELD_GAP)) {
                         for (field in line) Cell(field)
                     }
                 }
@@ -226,6 +233,23 @@ private val AIR_COLOUR = Color(0xFF7CC6F2)
 private const val Q_SHOWN = 500.0
 private const val Q_CAUTION = 15_000.0
 
+/** The widest the closed strip gets, in orbit with long numbers and a target. */
+@Composable
+fun widestStrip(): androidx.compose.ui.unit.Dp {
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    return androidx.compose.runtime.remember(measurer, density) {
+        with(density) { WIDEST_FIELDS.sumOf { measurer.measure(it, TelemetryTextStyle).size.width }.toDp() } +
+            FIELD_GAP * (WIDEST_FIELDS.size - 1) + STRIP_ENDS
+    }
+}
+
+private val WIDEST_FIELDS = listOf("999.99 km", "suborbital", "99:59:59", "999.99 km")
+private val FIELD_GAP = 12.dp
+
+/** The air gauge, the arrow and the edges. */
+private val STRIP_ENDS = 50.dp
+
 /** One number, with its name small above it to keep the line narrow. */
 @Composable
 private fun Cell(field: StripField) {
@@ -248,6 +272,9 @@ private const val LOW_HEIGHT = 20_000.0
 
 /** Under this, it's height above the ground instead of above the datum, in metres. */
 private const val AGL_BELOW = 2_000.0
+
+/** Nearer than this to a craft targeted, how fast it's closing shows, in metres. */
+private const val CLOSING_BELOW = 5_000.0
 
 /** Wind worth a place on the strip, in m/s. */
 private const val STRONG_WIND = 15.0

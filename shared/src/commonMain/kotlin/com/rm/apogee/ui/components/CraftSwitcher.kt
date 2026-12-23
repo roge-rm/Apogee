@@ -67,8 +67,10 @@ fun CraftSwitcher(
     /** Whether the list is open, kept outside so the crash card can open it too. */
     listOpen: Boolean,
     onListOpen: (Boolean) -> Unit,
+    /** Whether it's asking before retiring the flown one. */
+    retireAsked: Boolean,
+    onRetireAsked: (Boolean) -> Unit,
 ) {
-    var retireAsked by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf<CraftSummary?>(null) }
 
     Box {
@@ -80,7 +82,7 @@ fun CraftSwitcher(
             Box(
                 Modifier.combinedClickable(
                     onClick = { onListOpen(true) },
-                    onLongClick = { retireAsked = true },
+                    onLongClick = { onRetireAsked(true) },
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -125,13 +127,13 @@ fun CraftSwitcher(
     }
     if (retireAsked) {
         AlertDialog(
-            onDismissRequest = { retireAsked = false },
+            onDismissRequest = { onRetireAsked(false) },
             title = { Text("Retire this craft?") },
             text = { Text("It's gone for good, and you go back to the menu.") },
             confirmButton = {
-                TextButton(onClick = { retireAsked = false; onRetire() }) { Text("Retire", color = ApogeeColors.Danger) }
+                TextButton(onClick = { onRetireAsked(false); onRetire() }) { Text("Retire", color = ApogeeColors.Danger) }
             },
-            dismissButton = { TextButton(onClick = { retireAsked = false }) { Text(craft().firstOrNull { it.id == current() }?.going?.keep ?: "Keep going") } },
+            dismissButton = { TextButton(onClick = { onRetireAsked(false) }) { Text(craft().firstOrNull { it.id == current() }?.going?.keep ?: "Keep going") } },
         )
     }
 }

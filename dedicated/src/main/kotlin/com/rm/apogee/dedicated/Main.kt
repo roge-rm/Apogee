@@ -33,28 +33,16 @@ fun main(): Unit = runBlocking {
     log.info("Apogee dedicated server starting")
     log.info("Protocol ${Protocol.VERSION}, parts ${catalog.size} (${catalog.contentHash})")
     settings.describe().lines().forEach { log.info(it) }
+    // Left by a crash, it would say this start is ready before it is.
+    settings.readyFile?.delete()
 
     val store = WorldStore(settings.worldFile)
     val world = World.default(catalog)
 
-    // Load a world if there is one. A fresh directory is a normal first run.
-    when (val opened = store.open()) {
-        WorldStore.Opened.Nothing -> log.info("No saved world at ${store.path}; starting a new one")
-        WorldStore.Opened.SetAside -> log.warn("The world at ${store.path} couldn't be read. It's kept beside it as .unreadable; starting a new one")
-        // Goes no further, since the autosave would replace it.
-        is WorldStore.Opened.Newer -> waitForStop(log, "The world at ${store.path} is from a newer version. Update the server to run it")
-        WorldStore.Opened.Stuck -> waitForStop(log, "The world at ${store.path} couldn't be read or moved aside")
-        is WorldStore.Opened.Loaded -> {
-            opened.warning?.let { log.warn(it) }
-            val problems = world.restore(opened.save)
-            problems.forEach { log.warn(it) }
-            // Craft this build has no parts for are left out, so keep the save that has them.
-            if (world.vessels.size < opened.save.vessels.size && !store.keepCopy()) log.warn("Couldn't keep a copy of the save as it was")
-            log.info(
-                "Loaded world: ${world.vessels.size} craft, " +
-                    "universe time ${"%.0f".format(world.time)}s"
-            )
-        }
+    // Load a world if there is one. A refused one goes no further, since the autosave would replace it.
+    openWorld(store, world, log)?.let { why ->
+        waitForStop(settings, log, why)
+        return@runBlocking
     }
 
     val server = GameServer(
@@ -220,33 +208,25 @@ fun main(): Unit = runBlocking {
     Runtime.getRuntime().addShutdownHook(
         Thread {
             log.info("Shutting down")
+            settings.readyFile?.delete()
             saveWorld("shutdown")
             stopped.countDown()
         }
     )
 
+    settings.readyFile?.let { file ->
+        runCatching { file.writeText("") }.onFailure { log.warn("Couldn't write ${file.path}: ${it.message}") }
+    }
     log.info("Ready")
     // Park the main thread until something asks it to stop.
     runCatching { stopped.await() }
 
+    settings.readyFile?.delete()
     control?.stop()
     listener.stop()
     saveWorld("stop")
     scope.cancel()
     log.info("Stopped")
-}
-
-/** Logs [why] and stays up, doing nothing, until told to stop. Exiting would only get it restarted. */
-private fun waitForStop(log: LogRing, why: String): kotlin.Nothing {
-    log.error(why)
-    Runtime.getRuntime().addShutdownHook(
-        Thread {
-            log.info("Stopped")
-            // A stop that was asked for isn't a failure.
-            Runtime.getRuntime().halt(0)
-        }
-    )
-    while (true) Thread.sleep(Long.MAX_VALUE)
 }
 
 /** How long a save waits for a gap between ticks, in seconds, before taking the world as it is. */

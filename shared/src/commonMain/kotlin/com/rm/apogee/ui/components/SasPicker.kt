@@ -26,10 +26,23 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -70,13 +83,15 @@ fun SasButton(
     canLand: Boolean = false,
     landing: Boolean = false,
     onLand: (Boolean) -> Unit = {},
+    /** Opens with what it's holding ready to press, for a keyboard or a controller. */
+    focusFirst: Boolean = false,
 ) {
     val holdingMarker = enabled && mode != null && mode != SasMode.HOLD
     Box {
         Surface(
             shape = CircleShape,
             color = if (enabled) ApogeeColors.Prograde.alpha(0.3f) else Color.White.alpha(ApogeeAlpha.CONTROL_FILL),
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.SAS).size(40.dp),
         ) {
             Box(
                 Modifier.combinedClickable(onClick = onToggle, onLongClick = { onExpand(true) }),
@@ -109,11 +124,21 @@ fun SasButton(
                     mode, currentTarget, targetChoices(), onMode = { onMode(it); onExpand(false) }, onTarget = { onTarget(it); onExpand(false) },
                     canCruise = canCruise, cruising = cruising, onCruise = { onCruise(it); onExpand(false) },
                     canLand = canLand, landing = landing, onLand = { onLand(it); onExpand(false) },
+                    focusFirst = focusFirst, onClose = { onExpand(false) },
                 )
             }
         }
     }
 }
+
+/** What it can hold, as laid out in the list. */
+private val ROWS = listOf(
+    listOf(SasMode.HOLD),
+    listOf(SasMode.PROGRADE, SasMode.RETROGRADE),
+    listOf(SasMode.NORMAL, SasMode.ANTI_NORMAL),
+    listOf(SasMode.RADIAL_OUT, SasMode.RADIAL_IN),
+    listOf(SasMode.TARGET, SasMode.ANTI_TARGET),
+)
 
 @Composable
 private fun Picker(
@@ -128,12 +153,39 @@ private fun Picker(
     canLand: Boolean = false,
     landing: Boolean = false,
     onLand: (Boolean) -> Unit = {},
+    focusFirst: Boolean = false,
+    onClose: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
+    val focus = LocalFocusManager.current
+    val input = LocalInputModeManager.current
+    val first = remember { FocusRequester() }
+    val start = mode?.takeIf { m -> ROWS.any { m in it } && (currentTarget != null || m != SasMode.TARGET && m != SasMode.ANTI_TARGET) } ?: SasMode.HOLD
+    LaunchedEffect(Unit) {
+        if (!focusFirst) return@LaunchedEffect
+        // Nothing takes focus while the last thing used was a finger or the mouse.
+        input.requestInputMode(InputMode.Keyboard)
+        runCatching { first.requestFocus() }
+    }
     Surface(
         shape = RoundedCornerShape(Dimens.CornerPanel),
         color = ApogeeColors.Surface.alpha(0.95f),
-        modifier = Modifier.width(250.dp),
+        // The arrows move through it and Esc closes it. Tab and Enter work by themselves.
+        modifier = Modifier.width(250.dp).onPreviewKeyEvent { event ->
+            if (event.key == Key.Escape) {
+                if (event.type == KeyEventType.KeyDown) onClose()
+                return@onPreviewKeyEvent true
+            }
+            val way = when (event.key) {
+                Key.DirectionUp -> FocusDirection.Up
+                Key.DirectionDown -> FocusDirection.Down
+                Key.DirectionLeft -> FocusDirection.Left
+                Key.DirectionRight -> FocusDirection.Right
+                else -> return@onPreviewKeyEvent false
+            }
+            if (event.type == KeyEventType.KeyDown) focus.moveFocus(way)
+            true
+        },
     ) {
         Column(
             Modifier
@@ -160,18 +212,11 @@ private fun Picker(
                 ) { onLand(!landing) }
                 Spacer(Modifier.height(6.dp))
             }
-            val rows = listOf(
-                listOf(SasMode.HOLD),
-                listOf(SasMode.PROGRADE, SasMode.RETROGRADE),
-                listOf(SasMode.NORMAL, SasMode.ANTI_NORMAL),
-                listOf(SasMode.RADIAL_OUT, SasMode.RADIAL_IN),
-                listOf(SasMode.TARGET, SasMode.ANTI_TARGET),
-            )
-            for (row in rows) {
+            for (row in ROWS) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (m in row) {
                         val usable = m != SasMode.TARGET && m != SasMode.ANTI_TARGET || currentTarget != null
-                        Chip(m.label, colourOf(m), selected = m == mode, enabled = usable, modifier = Modifier.weight(1f)) { onMode(m) }
+                        Chip(m.label, colourOf(m), selected = m == mode, enabled = usable, modifier = Modifier.weight(1f).then(if (m == start) Modifier.focusRequester(first) else Modifier)) { onMode(m) }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -190,6 +235,7 @@ private fun Picker(
                 Row(
                     Modifier
                         .fillMaxWidth()
+                        .padFocus()
                         .clip(RoundedCornerShape(Dimens.CornerTight))
                         .clickable { onTarget(t.id) }
                         .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -210,6 +256,7 @@ private fun Picker(
 private fun Chip(label: String, colour: Color, selected: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier
+            .padFocus()
             .clip(RoundedCornerShape(Dimens.CornerTight))
             .background(if (selected) colour.alpha(0.3f) else Color.White.alpha(ApogeeAlpha.FILL_FAINT))
             .clickable(enabled = enabled, onClick = onClick)

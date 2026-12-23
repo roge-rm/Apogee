@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rm.apogee.core.world.DrillState
 import com.rm.apogee.game.HudState
+import com.rm.apogee.game.tutorial.Control
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
@@ -81,28 +82,33 @@ class RailActions(
 private class RailSwitch(
     val icon: ImageVector, val caption: String, val tint: Color, val on: Boolean, val onTap: () -> Unit,
     val onLongPress: (() -> Unit)? = null,
+    val control: Control? = null,
 )
 
 /**
  * The craft's switches beside the throttle. Only the ones the craft has are shown. Green when
  * working, amber when on but stuck (the reason replaces the word), grey when off. Past
- * [perColumn] they go two across.
+ * [perColumn] they go two across, and past [columns] the columns grow up to [tallest].
  */
 @Composable
 fun ActionRail(
     hud: HudState,
     actions: RailActions,
     perColumn: Int,
+    columns: Int,
+    tallest: Int,
     modifier: Modifier = Modifier,
     /** Height above the ground under which someone on EVA is on their feet. */
     groundedBelow: Double = 3.0,
 ) {
     val idle = Color.White.alpha(ApogeeAlpha.SECONDARY)
-    var lightPicker by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // Another craft may have no lamps to set.
+    val lamps = hud.power?.lamps == true
+    androidx.compose.runtime.LaunchedEffect(lamps) { if (!lamps) hud.lightPickerOpen = false }
     val switches = buildList {
         if (hud.hasWheels) {
             add(RailSwitch(Icons.Filled.SwapVert, "REV", if (hud.reverse) ApogeeColors.Caution else idle, hud.reverse, actions.onReverse))
-            add(RailSwitch(Icons.Filled.PanTool, "BRK", if (hud.brakes) ApogeeColors.Danger else idle, hud.brakes, actions.onBrakes))
+            add(RailSwitch(Icons.Filled.PanTool, "BRK", if (hud.brakes) ApogeeColors.Danger else idle, hud.brakes, actions.onBrakes, control = Control.BRAKES))
         }
         if (hud.hasFlaps) {
             add(RailSwitch(Icons.Filled.FlightLand, "FLAPS", if (hud.flaps) ApogeeColors.Accent else idle, hud.flaps, actions.onFlaps))
@@ -116,12 +122,12 @@ fun ActionRail(
                 left != null && left < 0.1f -> ApogeeColors.Danger
                 else -> ApogeeColors.Accent
             }
-            add(RailSwitch(Icons.Filled.Air, caption, tint, hud.rcsArmed, actions.onRcs))
+            add(RailSwitch(Icons.Filled.Air, caption, tint, hud.rcsArmed, actions.onRcs, control = Control.RCS))
         }
         val power = hud.power
         if (power != null && power.gearFolds) {
             val down = power.gear
-            add(RailSwitch(Icons.Filled.TireRepair, if (down) "GEAR" else "GEAR UP", if (down) ApogeeColors.Prograde else idle, down, actions.onGear))
+            add(RailSwitch(Icons.Filled.TireRepair, if (down) "GEAR" else "GEAR UP", if (down) ApogeeColors.Prograde else idle, down, actions.onGear, control = Control.GEAR))
         }
         if (hud.hasFoldouts) {
             val out = power?.deployed == true
@@ -152,7 +158,7 @@ fun ActionRail(
                     com.rm.apogee.core.part.LightMode.AUTO -> "AUTO"
                 },
                 if (lit) ApogeeColors.Accent else idle, lit, actions.onLights,
-                onLongPress = { lightPicker = true },
+                onLongPress = { hud.lightPickerOpen = true },
             ))
         }
         if (power != null && power.hasKeeper) {
@@ -198,10 +204,10 @@ fun ActionRail(
         }
     }
     if (switches.isEmpty()) return
-    if (lightPicker) LightPicker(hud.power?.lights, onPick = { actions.onLightMode(it); lightPicker = false }, onDismiss = { lightPicker = false })
-    val columns = switches.chunked(perColumn.coerceAtLeast(1))
+    if (hud.lightPickerOpen) LightPicker(hud.power?.lights, onPick = { actions.onLightMode(it); hud.lightPickerOpen = false }, onDismiss = { hud.lightPickerOpen = false })
+    val rows = maxOf(perColumn, minOf(tallest, (switches.size + columns - 1) / columns)).coerceAtLeast(1)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(RAIL_GAP), verticalAlignment = Alignment.Bottom) {
-        for (column in columns) {
+        for (column in switches.chunked(rows)) {
             Column(verticalArrangement = Arrangement.spacedBy(RAIL_GAP)) {
                 for (s in column) RailButton(s)
             }
@@ -248,7 +254,7 @@ private fun LightPicker(current: com.rm.apogee.core.part.LightMode?, onPick: (co
 @Composable
 private fun RailButton(s: RailSwitch) {
     Column(
-        Modifier
+        (s.control?.let { Modifier.pointedAt(it) } ?: Modifier)
             .size(RAIL_BUTTON)
             .clip(RoundedCornerShape(Dimens.CornerSmall))
             .background(if (s.on) s.tint.alpha(0.28f) else Color.Black.alpha(ApogeeAlpha.SCRIM))

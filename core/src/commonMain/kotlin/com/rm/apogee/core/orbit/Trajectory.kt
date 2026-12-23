@@ -51,6 +51,13 @@ class Trajectory(val segments: List<Segment>) {
     /** The first segment around [bodyId], if the trajectory reaches it. */
     fun about(bodyId: String): Segment? = segments.firstOrNull { it.bodyId == bodyId }
 
+    /** The first leg round a moon of the world it starts at, or null for none. */
+    fun moonMet(system: SolarSystem): Segment? {
+        val from = segments.firstOrNull()?.bodyId ?: return null
+        for (k in 1 until segments.size) if (system.body(segments[k].bodyId).parentId == from) return segments[k]
+        return null
+    }
+
     /** Closest approach: when, how close (m), and how fast they pass (m/s). */
     class Approach(val time: Double, val distance: Double, val relativeSpeed: Double)
 
