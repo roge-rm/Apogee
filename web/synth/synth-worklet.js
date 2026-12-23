@@ -22,6 +22,7 @@ class ApogeeSynth extends AudioWorkletProcessor {
       this.waiting = null;
       this.port.postMessage({ ready: true });
     }, (error) => this.port.postMessage({ failed: String(error) }));
+    this.decoder = null;
     this.port.onmessage = (event) => {
       if (this.synth) this.take(event.data);
       else if (event.data.type !== 'scene') this.waiting.push(event.data);
@@ -52,10 +53,31 @@ class ApogeeSynth extends AudioWorkletProcessor {
         this.f32(e.synth_gains(), m.gains.length).set(m.gains);
         e.synth_bus_gains();
         break;
+      case 'music':
+        e.synth_music(m.piece, m.start, m.fade);
+        break;
+      case 'music-port':
+        // The decoder's worker answers here with frames, or none if a piece can't be played.
+        this.decoder = m.port;
+        this.decoder.onmessage = (event) => {
+          const { frames } = event.data;
+          if (frames) this.f32(e.synth_music_in(), frames.length).set(frames);
+          e.synth_music_supply(frames ? frames.length / 2 : 0);
+          this.askForMusic();
+        };
+        break;
       case 'room':
         e.synth_room(m.amount);
         break;
     }
+  }
+
+  /** Asks the worker for more music when there's room for it. It's one request at a time. */
+  askForMusic() {
+    if (!this.decoder) return;
+    const e = this.synth;
+    const piece = e.synth_music_next();
+    if (piece) this.decoder.postMessage({ piece, position: e.synth_music_position(), frames: e.synth_music_frames() });
   }
 
   process(inputs, outputs) {
@@ -69,6 +91,7 @@ class ApogeeSynth extends AudioWorkletProcessor {
       left[n] = mixed[2 * n];
       right[n] = mixed[2 * n + 1];
     }
+    if (this.blocks % 32 === 0) this.askForMusic();
     // How many voices are sounding, now and then, for the debug overlay.
     if (++this.blocks % 64 === 0) this.port.postMessage({ voices: this.synth.synth_voices() });
     return true;

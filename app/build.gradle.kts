@@ -187,10 +187,27 @@ tasks.register<Exec>("soundGallery") {
     val out = layout.buildDirectory.dir("sound-gallery").get().asFile
     val cpp = file("src/main/cpp")
     val raw = project.hasProperty("raw")
+    val music = rootProject.file("shared/src/commonMain/resources/music")
     doFirst { out.mkdirs() }
     commandLine(
         "sh", "-c",
         "g++ -std=c++17 -O2 -ffast-math -o '${out}/gallery' '${cpp}/tools/sound_gallery.cpp' '${cpp}/synth/synth.cpp' " +
-            "&& '${out}/gallery' '${out}'" + (if (raw) " raw" else ""),
+            "'${cpp}/synth/music.cpp' '${cpp}/synth/music_decoder.cpp' " +
+            "&& '${out}/gallery' '${out}' '${music}'" + (if (raw) " raw" else ""),
+    )
+}
+
+/** Checks the music's streaming on this machine, with the game's own files: `./gradlew :app:musicTest`. */
+tasks.register<Exec>("musicTest") {
+    group = "verification"
+    description = "Checks the native music streaming"
+    val out = layout.buildDirectory.dir("music-test").get().asFile
+    val cpp = file("src/main/cpp")
+    val music = rootProject.file("shared/src/commonMain/resources/music")
+    doFirst { out.mkdirs() }
+    commandLine(
+        "sh", "-c",
+        "g++ -std=c++17 -O2 -ffast-math -o '${out}/music-test' '${cpp}/tools/music_test.cpp' '${cpp}/synth/music.cpp' " +
+            "'${cpp}/synth/music_decoder.cpp' '${cpp}/synth/music_thread.cpp' -lpthread && '${out}/music-test' '${music}'",
     )
 }

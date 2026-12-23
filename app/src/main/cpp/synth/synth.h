@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "dsp.h"
+#include "music.h"
 #include "recipes.h"
 
 namespace apogee {
@@ -104,6 +105,9 @@ public:
     void render(float* out, int frames);
 
     float sampleRate() const { return sampleRate_; }
+
+    /** The music, mixed in on the MUSIC bus past the room, so the cabin and vacuum leave it alone. */
+    MusicPlayer music;
 
     /** Only off to measure recipes' raw levels in the gallery. */
     bool limiting = true;

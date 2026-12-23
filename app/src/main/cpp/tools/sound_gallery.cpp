@@ -8,10 +8,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <vector>
 
+#include "../synth/music_decoder.h"
 #include "../synth/synth.h"
 
 using namespace apogee;
@@ -109,9 +112,22 @@ std::string octaves(const std::vector<float>& stereo) {
     return line;
 }
 
+/** Prints how loud [out] is, and writes it. */
+void measure(const std::string& dir, const std::string& name, const std::vector<float>& out) {
+    double sum = 0; float peak = 0;
+    for (float s : out) { sum += s * s; peak = std::max(peak, std::fabs(s)); }
+    double rms = std::sqrt(sum / std::max<size_t>(1, out.size()));
+    std::printf("%-22s peak %6.1f  rms %6.1f dBFS  loud %6.1f  phone %6.1f LUFS  octaves 63..8k:%s\n", name.c_str(),
+                20.0 * std::log10(std::max(1e-9f, peak)), 20.0 * std::log10(std::max(1e-12, rms)),
+                loudness(out), loudness(out, true), octaves(out).c_str());
+    writeWav(dir + "/" + name + ".wav", out);
+}
+
 void render(const std::string& dir, const std::string& name, float seconds, std::vector<Held> held,
-            std::vector<Shot> shots = {}, float room = 0.15f) {
+            std::vector<Shot> shots = {}, float room = 0.15f, float volume = 1.0f) {
     Synth synth(kRate, 48);
+    const float gains[bus::COUNT] = {volume, volume, volume, volume, volume};
+    synth.setBusGains(gains);
     synth.setRoom(room);
     synth.limiting = !raw;
     std::vector<float> out(static_cast<size_t>(seconds * kRate) * 2, 0.0f);
@@ -142,13 +158,27 @@ void render(const std::string& dir, const std::string& name, float seconds, std:
         int n = std::min(kBlock, frames - at);
         synth.render(out.data() + static_cast<size_t>(at) * 2, n);
     }
-    double sum = 0; float peak = 0;
-    for (float s : out) { sum += s * s; peak = std::max(peak, std::fabs(s)); }
-    double rms = std::sqrt(sum / std::max<size_t>(1, out.size()));
-    std::printf("%-22s peak %6.1f  rms %6.1f dBFS  loud %6.1f  phone %6.1f LUFS  octaves 63..8k:%s\n", name.c_str(),
-                20.0 * std::log10(std::max(1e-9f, peak)), 20.0 * std::log10(std::max(1e-12, rms)),
-                loudness(out), loudness(out, true), octaves(out).c_str());
-    writeWav(dir + "/" + name + ".wav", out);
+    measure(dir, name, out);
+}
+
+/** A whole piece of music at the default volumes, past its fade in. */
+void renderMusic(const std::string& dir, const std::string& musicDir, const std::string& piece) {
+    std::ifstream in(musicDir + "/" + piece + ".ogg", std::ios::binary);
+    const std::vector<uint8_t> file{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    MusicDecoder decoder;
+    if (!decoder.open(file.data(), static_cast<int>(file.size()))) { std::printf("no music %s\n", piece.c_str()); return; }
+    Synth synth(kRate, 1);
+    const float gains[bus::COUNT] = {0.8f, 0.64f, 0.8f, 0.48f, 0.48f};
+    synth.setBusGains(gains);
+    synth.limiting = !raw;
+    synth.music.play(1, 1, 0);
+    std::vector<float> out(static_cast<size_t>(decoder.length()) * 2), chunk(kMusicChunk * 2);
+    for (int64_t at = 0; at < decoder.length(); at += kBlock) {
+        MusicRequest r;
+        while (synth.music.next(r)) synth.music.supply(chunk.data(), decoder.read(r.position, chunk.data(), r.frames));
+        synth.render(out.data() + at * 2, static_cast<int>(std::min<int64_t>(kBlock, decoder.length() - at)));
+    }
+    measure(dir, "music-" + piece, out);
 }
 
 float ramp(float t) { return t < 0.5f ? t * 2 : (1 - t) * 2; }
@@ -157,7 +187,18 @@ float ramp(float t) { return t < 0.5f ? t * 2 : (1 - t) * 2; }
 
 int main(int argc, char** argv) {
     std::string dir = argc > 1 ? argv[1] : ".";
-    raw = argc > 2 && std::string(argv[2]) == "raw";
+    const std::string musicDir = argc > 2 ? argv[2] : "";
+    raw = argc > 3 && std::string(argv[3]) == "raw";
+    // The default volumes: everything 80%, craft 100%, music 60%.
+    if (!musicDir.empty()) {
+        for (const char* piece : {"orbit", "far", "menu"}) renderMusic(dir, musicDir, piece);
+        const float defaults = 0.8f;
+        // A rocket seen from 25 m, then two through the hull in vacuum, as SoundScene places them.
+        render(dir, "mix-rocket-full", 5, {{recipe::ROCKET, 0, [](float, float* p) { p[0] = 1; p[1] = 0.8f; p[2] = 1; p[3] = 0.62f; p[5] = 0.73f; }}}, {}, 0.12f, defaults);
+        render(dir, "mix-rocket-vacuum-hull", 5, {{recipe::ROCKET, flag::HULL, [](float, float* p) { p[0] = 1; p[1] = 0.2f; p[2] = 0; p[3] = 0.38f; p[4] = 0.75f; p[5] = 0.8f; }}}, {}, 0.45f, defaults);
+        render(dir, "mix-rocket-main-hull", 5, {{recipe::ROCKET, flag::HULL, [](float, float* p) { p[0] = 1; p[1] = 0.8f; p[2] = 0; p[3] = 0.62f; p[5] = 0.8f; }}}, {}, 0.45f, defaults);
+        render(dir, "mix-cabin", 10, {{recipe::CABIN, flag::HULL, [](float, float* p) { p[0] = 0.6f; p[2] = 1; }}}, {}, 0.45f, defaults);
+    }
 
     // Vehicles.
     render(dir, "rocket-throttle", 8, {{recipe::ROCKET, 0, [](float t, float* p) { p[0] = ramp(t); p[1] = 0.8f; p[2] = 1; p[3] = 0.5f; }}},

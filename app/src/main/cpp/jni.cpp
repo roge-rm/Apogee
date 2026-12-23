@@ -3,25 +3,50 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <mutex>
+#include <utility>
+#include <vector>
 
 #include "engine.h"
+#include "synth/music_thread.h"
 #include "synth/synth.h"
+
+namespace {
+
+/** Decodes the music. Made with the synth the first time it's wanted and kept as long, by the game thread. */
+apogee::MusicThread* music(bool make) {
+    static std::mutex mutex;
+    static apogee::MusicThread* thread = nullptr;
+    std::lock_guard<std::mutex> lock(mutex);
+    apogee::Synth* synth = apogee::engineSynth();
+    if (!thread && make && synth) thread = new apogee::MusicThread(synth->music);
+    return thread;
+}
+
+}  // namespace
 
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_rm_apogee_audio_Synth_nativeStart(JNIEnv*, jobject, jint voiceBudget) {
-    return apogee::engineStart(voiceBudget) ? JNI_TRUE : JNI_FALSE;
+    const bool started = apogee::engineStart(voiceBudget);
+    if (apogee::MusicThread* thread = music(false)) thread->pause(false);
+    return started ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_com_rm_apogee_audio_Synth_nativeStop(JNIEnv*, jobject) {
     apogee::engineStop();
+    if (apogee::MusicThread* thread = music(false)) {
+        thread->play(0, 0, 0.0f);
+        thread->pause(true);
+    }
 }
 
 JNIEXPORT void JNICALL
 Java_com_rm_apogee_audio_Synth_nativePause(JNIEnv*, jobject, jboolean paused) {
     apogee::enginePause(paused == JNI_TRUE);
+    if (apogee::MusicThread* thread = music(false)) thread->pause(paused == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
@@ -87,6 +112,22 @@ Java_com_rm_apogee_audio_Synth_nativeActiveVoices(JNIEnv*, jobject) {
 JNIEXPORT void JNICALL
 Java_com_rm_apogee_audio_Synth_nativeRoom(JNIEnv*, jobject, jfloat amount) {
     if (apogee::Synth* synth = apogee::engineSynth()) synth->setRoom(amount);
+}
+
+/** Fades to a piece of music, or out with 0. See MusicPlayer::play. */
+JNIEXPORT void JNICALL
+Java_com_rm_apogee_audio_Synth_nativeMusic(JNIEnv*, jobject, jint piece, jint start, jfloat fadeSeconds) {
+    if (apogee::MusicThread* thread = music(piece != 0)) thread->play(piece, start, fadeSeconds);
+}
+
+/** A piece's file. Null or empty if there isn't one. */
+JNIEXPORT void JNICALL
+Java_com_rm_apogee_audio_Synth_nativeMusicLoad(JNIEnv* env, jobject, jint piece, jbyteArray file) {
+    apogee::MusicThread* thread = music(true);
+    if (!thread) return;
+    std::vector<uint8_t> bytes(file ? static_cast<size_t>(env->GetArrayLength(file)) : 0);
+    if (!bytes.empty()) env->GetByteArrayRegion(file, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<jbyte*>(bytes.data()));
+    thread->load(piece, std::move(bytes));
 }
 
 }  // extern "C"

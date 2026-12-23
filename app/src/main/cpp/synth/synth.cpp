@@ -146,8 +146,11 @@ float materialGain(int m) {
 
 }  // namespace
 
+/** Puts the pieces about 8 dB under a full rocket seen from 25 m, on a phone (see trim), with every volume at its default. */
+constexpr float kMusicTrim = 1.667f;
+
 Synth::Synth(float sampleRate, int voiceBudget)
-    : sampleRate_(sampleRate), voiceBudget_(std::min(voiceBudget, kMaxVoices)) {
+    : music(sampleRate), sampleRate_(sampleRate), voiceBudget_(std::min(voiceBudget, kMaxVoices)) {
     tearDecay_ = std::pow(600.0f / 3200.0f, (1.0f / sampleRate) / 0.5f);
     for (int b = 0; b < bus::COUNT; ++b) {
         busTarget_[b].store(1.0f);
@@ -1209,6 +1212,7 @@ void Synth::render(float* out, int frames) {
     float busTargets[bus::COUNT];
     for (int b = 0; b < bus::COUNT; ++b) busTargets[b] = busTarget_[b].load(std::memory_order_relaxed);
     const float roomTarget = roomTarget_.load(std::memory_order_relaxed);
+    music.begin();
 
     for (int n = 0; n < frames; ++n) {
         float busL[bus::COUNT] = {}, busR[bus::COUNT] = {};
@@ -1231,6 +1235,10 @@ void Synth::render(float* out, int frames) {
         float mono = (l + r) * 0.5f;
         l += reverb(mono, 0) * room;
         r += reverb(mono, 1) * room;
+        float musicL, musicR;
+        music.mix(musicL, musicR);
+        l += musicL * bus_[bus::MUSIC].value * kMusicTrim;
+        r += musicR * bus_[bus::MUSIC].value * kMusicTrim;
 
         // Limiter: instant down and slow back up, so a blast never clips.
         if (!limiting) { out[2 * n] = l; out[2 * n + 1] = r; continue; }
@@ -1240,6 +1248,7 @@ void Synth::render(float* out, int frames) {
         out[2 * n] = softClip(l * limiterGain_);
         out[2 * n + 1] = softClip(r * limiterGain_);
     }
+    music.end();
 }
 
 }  // namespace apogee

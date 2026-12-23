@@ -118,12 +118,11 @@ class GameSettings(private val prefs: Preferences) {
     /** The world's sounds: wind, rain, thunder, surf and fires. */
     var ambientSoundEnabled: Boolean by booleanPref(KEY_AMBIENT_SOUND, true)
 
-    /** The master volume, then each part of the mix: craft and crashes, the world, the interface. */
+    /** The master volume, then each part of the mix: craft and crashes, the world, the interface, the music. */
     var masterVolume: Float by floatPref(KEY_MASTER_VOLUME, 0.8f, 0f..1f)
     var effectsVolume: Float by floatPref(KEY_EFFECTS_VOLUME, 1.0f, 0f..1f)
     var ambienceVolume: Float by floatPref(KEY_AMBIENCE_VOLUME, 0.8f, 0f..1f)
     var interfaceVolume: Float by floatPref(KEY_INTERFACE_VOLUME, 0.6f, 0f..1f)
-    /** For when there's music. */
     var musicVolume: Float by floatPref(KEY_MUSIC_VOLUME, 0.6f, 0f..1f)
 
     /** The mix, per [com.rm.apogee.audio.Buses] entry. */

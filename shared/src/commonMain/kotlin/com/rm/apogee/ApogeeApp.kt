@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.fillMaxSize
+import com.rm.apogee.audio.MusicKeeper
+import com.rm.apogee.audio.MusicScene
 import com.rm.apogee.core.craft.CraftDesign
 import com.rm.apogee.core.craft.CraftStore
 import com.rm.apogee.core.part.StockParts
@@ -371,6 +373,48 @@ class ApogeeApp(private val host: AppHost) {
             },
         )
         com.rm.apogee.audio.AudioEngine.busGains(settings.busGains())
+        scope.launch { playMusic() }
+    }
+
+    /** The app's in the background, where nothing's heard. */
+    private var inBackground = false
+
+    /** Keeps the music to what's going on, a few times a second for as long as the app runs. */
+    private suspend fun playMusic() {
+        val music = MusicKeeper()
+        var last = System.nanoTime()
+        while (true) {
+            kotlinx.coroutines.delay(MUSIC_EVERY_MILLIS)
+            val now = System.nanoTime()
+            // Time away in the background isn't counted.
+            val dt = ((now - last) / 1e9).coerceIn(0.0, 1.0)
+            last = now
+            if (inBackground) continue
+            val flight = session.takeIf { appScreen == AppScreen.FLIGHT }
+            val cue = music.next(
+                com.rm.apogee.audio.AudioEngine.sounding,
+                MusicScene.Now(
+                    volume = (settings.masterVolume * settings.musicVolume).toDouble(),
+                    flying = appScreen == AppScreen.FLIGHT,
+                    paused = flight != null && flight.connected && flight.viewWarp <= 0.0,
+                    // A tutorial's step with a control to press isn't a calm one.
+                    calm = flight != null && flight.musicCalm && tutorialRun?.line?.point == null,
+                    sudden = flight?.musicSudden ?: false,
+                    nearHome = flight?.musicNearHome ?: true,
+                ),
+                dt,
+            )
+            if (cue != null) com.rm.apogee.audio.AudioEngine.music(cue)
+            mixFromSettings()
+        }
+    }
+
+    /** The mix follows the settings as they're moved. */
+    private fun mixFromSettings() {
+        val gains = settings.busGains()
+        if (gains.contentEquals(lastBusGains)) return
+        lastBusGains = gains
+        com.rm.apogee.audio.AudioEngine.busGains(gains)
     }
 
     /** Every screen, one at a time, over the world's surface when there is one. */
@@ -2553,12 +2597,7 @@ class ApogeeApp(private val host: AppHost) {
                     if (!hudState.rcsArmed) hudState.rcsSlide = false
                     if (readoutsDue) hudState.rcsLeft = if (hudState.hasRcs) current.rcsLeft else null
                     if (settings.showDebugOverlay) hudState.voices = com.rm.apogee.audio.AudioEngine.activeVoices
-                    // The mix follows the settings as they're moved.
-                    val gains = settings.busGains()
-                    if (!gains.contentEquals(lastBusGains)) {
-                        lastBusGains = gains
-                        com.rm.apogee.audio.AudioEngine.busGains(gains)
-                    }
+                    mixFromSettings()
                     current.clock?.let { clock ->
                         // In a bubble of their own, it's the bubble's warp they see and set.
                         val bubble = current.bubbleRate
@@ -2595,6 +2634,7 @@ class ApogeeApp(private val host: AppHost) {
 
     /** The app's gone to the background. */
     fun pause() {
+        inBackground = true
         com.rm.apogee.audio.AudioEngine.pause(true)
     }
 
@@ -2615,6 +2655,7 @@ class ApogeeApp(private val host: AppHost) {
 
     /** Back from the background. */
     fun resume() {
+        inBackground = false
         stopHostingInBackground()
         session?.hiddenFromView = false
         com.rm.apogee.audio.AudioEngine.pause(false)
@@ -2641,6 +2682,8 @@ class ApogeeApp(private val host: AppHost) {
     private companion object {
         /** How long a save waits for a gap between ticks before taking the world as it is, in ms. */
         const val TICK_WAIT_MILLIS = 2_000L
+        /** Between looks at what the music should be. */
+        const val MUSIC_EVERY_MILLIS = 250L
 
         /** How long a hosted game out of sight waits with nobody in before it closes, and how often its notice changes, in ms. */
         const val ALONE_MILLIS = 5L * 60_000L

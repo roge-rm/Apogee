@@ -3,6 +3,10 @@ package com.rm.apogee.audio
 import com.rm.apogee.platform.Log
 import com.rm.apogee.platform.System
 import com.rm.apogee.platform.format
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
 /**
@@ -22,12 +26,17 @@ object AudioEngine {
     var running = false
         private set
 
+    /** Sound's really coming out. A browser holds it back until the page is touched. */
+    val sounding: Boolean get() = running && Synth.sounding()
+
     /** Opens the output and starts the synth with room for [voiceBudget] voices at once. */
     fun start(voiceBudget: Int) {
         if (!available || running) return
         running = Synth.nativeStart(voiceBudget)
         // A new engine hasn't heard the room yet.
         lastRoom = Float.NaN
+        lastCue = null
+        loadedPiece = null
     }
 
     fun stop() {
@@ -87,6 +96,30 @@ object AudioEngine {
 
     private var lastRoom = Float.NaN
 
+    /**
+     * Plays [cue]'s music, or fades it out. A piece's file is read off this thread, the first time
+     * and after another has played, and without one it's just quiet. Called from the main thread.
+     */
+    fun music(cue: MusicCue) {
+        if (!running || cue == lastCue) return
+        lastCue = cue
+        val piece = cue.piece
+        if (piece != null && piece != loadedPiece) {
+            loadedPiece = piece
+            files.launch {
+                runCatching { Synth.loadMusic(piece.id, "music/${piece.file}") }
+                    .onFailure { Log.w(TAG, "No music: ${it.message}") }
+            }
+        }
+        if (logging) Log.i("ApogeeSound", "music $cue")
+        Synth.nativeMusic(piece?.id ?: 0, cue.start, cue.fade.toFloat())
+    }
+
+    private var lastCue: MusicCue? = null
+    private var loadedPiece: MusicPiece? = null
+    /** One file at a time, so the last one asked for is the last to arrive. */
+    private val files = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+
     /** Voices sounding now, for the diagnostics overlay. */
     val activeVoices: Int get() = if (running) Synth.nativeActiveVoices() else 0
 }
@@ -94,6 +127,8 @@ object AudioEngine {
 /** The synth itself, the same C++ on every platform. [load] says whether it's there to use. */
 internal expect object Synth {
     fun load(): Boolean
+    /** Started, the output is playing and not held back. */
+    fun sounding(): Boolean
     fun nativeActiveVoices(): Int
     fun nativeStart(voiceBudget: Int): Boolean
     fun nativeStop()
@@ -102,4 +137,8 @@ internal expect object Synth {
     fun nativeEvent(recipe: Int, flags: Int, seed: Int, delay: Float, params: FloatArray)
     fun nativeBusGains(gains: FloatArray)
     fun nativeRoom(amount: Float)
+    /** Fades to a piece of music, or out with 0. `MusicPlayer::play` in music.h. */
+    fun nativeMusic(piece: Int, start: Int, fadeSeconds: Float)
+    /** Reads [piece]'s file from the app's resources at [path] and hands it over. */
+    fun loadMusic(piece: Int, path: String)
 }

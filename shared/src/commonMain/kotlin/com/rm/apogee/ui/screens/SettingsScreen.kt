@@ -413,6 +413,7 @@ private fun AudioTab(settings: GameSettings, wide: Boolean) = SettingsColumns(wi
     VolumeRow("Craft and crashes", settings.effectsVolume) { settings.effectsVolume = it }
     VolumeRow("Wind, weather and places", settings.ambienceVolume) { settings.ambienceVolume = it }
     VolumeRow("Interface", settings.interfaceVolume) { settings.interfaceVolume = it }
+    VolumeRow("Music", settings.musicVolume) { settings.musicVolume = it }
 })
 
 @Composable

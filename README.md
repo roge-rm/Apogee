@@ -203,3 +203,5 @@ The server runs the world. The app predicts your craft between updates and corre
 Apogee is free software under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
 
 Copyright © 2026 Dan Hunke.
+
+Music made in Acidulous.

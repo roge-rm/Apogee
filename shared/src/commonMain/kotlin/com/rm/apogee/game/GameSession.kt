@@ -18,6 +18,7 @@ import com.rm.apogee.core.world.Command
 import com.rm.apogee.core.world.World
 import com.rm.apogee.core.world.VesselKinematics
 import com.rm.apogee.audio.AudioEngine
+import com.rm.apogee.audio.MusicScene
 import com.rm.apogee.audio.SoundScene
 import com.rm.apogee.audio.Recipes
 import com.rm.apogee.audio.Materials
@@ -4251,6 +4252,7 @@ class GameSession private constructor(
             listener, kind, position, event.amount, own = event.vessel == focusId,
             material = groundMaterial(attractor, bodyFixed), water = event.cause == "water",
         ) ?: return
+        if (kind == SoundScene.Kind.DESTROYED || kind == SoundScene.Kind.EXPLOSION) suddenNanos = System.nanoTime()
         AudioEngine.event(shot.recipe, shot.flags, (event.time * 1000).toInt() xor event.vessel.toInt(), shot.delay, shot.params)
     }
 
@@ -4295,6 +4297,31 @@ class GameSession private constructor(
         }
     }
 
+    /** Whether the flown craft is coasting somewhere calm, and whether that's near home, for the music. */
+    @Volatile var musicCalm = false
+        private set
+    @Volatile var musicNearHome = true
+        private set
+    private var musicLookedNanos = 0L
+
+    /** When an engine last burned, a warning came on or something blew up. */
+    @Volatile private var suddenNanos = Long.MIN_VALUE / 2
+    val musicSudden: Boolean get() = System.nanoTime() - suddenNanos < SUDDEN_NANOS
+
+    /** Looks at the flown craft's orbit for the music, a couple of times a second. */
+    private fun listenForMusic(focus: ClientVessel, wrecked: Boolean) {
+        if (wrecked) { musicCalm = false; suddenNanos = System.nanoTime(); return }
+        val now = System.nanoTime()
+        if (now - musicLookedNanos < MUSIC_LOOK_NANOS) return
+        musicLookedNanos = now
+        val state = focus.latest
+        val body = state?.let { system.bodies[it.referenceBodyId] }
+        musicCalm = body != null && MusicScene.coasting(
+            com.rm.apogee.core.orbit.Orbit(state.position.copy(), state.velocity.copy(), body.gravitationalParameter, 0.0), body,
+        )
+        if (body != null) musicNearHome = MusicScene.nearHome(body)
+    }
+
     /** This frame's held sounds, and the flown craft's staging and ignition, to the engine. */
     private fun playScene(
         listener: SoundScene.Listener,
@@ -4302,6 +4329,7 @@ class GameSession private constructor(
         wrecked: Boolean,
         attractor: com.rm.apogee.core.orbit.CelestialBody,
     ) {
+        listenForMusic(focus, wrecked)
         val own = if (wrecked) null else {
             val t = telemetry
             val rise = t.airspeed * t.airspeed / (2.0 * 1_005.0)
@@ -4346,11 +4374,13 @@ class GameSession private constructor(
             lastCautionNanos = now
         }
         heardCaution = caution
+        if (caution) suddenNanos = now
         // A new weather warning, once each.
         weatherWarning?.let { w ->
             if (w.event !in warnedOf && now - lastCautionNanos > CAUTION_SPACING_NANOS) {
                 com.rm.apogee.audio.Sounds.caution()
                 lastCautionNanos = now
+                suddenNanos = now
                 warnedOf[warnedNext] = w.event
                 warnedNext = (warnedNext + 1) % warnedOf.size
             }
@@ -4375,7 +4405,10 @@ class GameSession private constructor(
         }.flatMap { i ->
             if ((deploy?.getOrNull(i) ?: 0.0) > com.rm.apogee.core.part.Parachute.DROGUE_FULL + 0.01) listOf(i, i + 1000) else listOf(i)
         }.toSet()
-        val burning = soundCrafts[focus.id]?.let { c -> c.output.any { it > 0.05 } } ?: false
+        val craft = soundCrafts[focus.id]
+        val burning = craft?.output?.any { it > 0.05 } ?: false
+        // Solid motors are counted apart.
+        if (burning || (craft?.solid ?: 0.0) > 0.05) suddenNanos = now
         // Legs locking down or stowing: a clunk as each one reaches the end of its travel.
         var locked = 0
         val legs = HashMap<Int, Double>()
@@ -5979,6 +6012,9 @@ class GameSession private constructor(
 
         /** The least time between two warning tones. */
         private const val CAUTION_SPACING_NANOS = 4_000_000_000L
+        private const val MUSIC_LOOK_NANOS = 500_000_000L
+        /** How long after it an engine or a warning still counts for the music, longer than between two looks at it. */
+        private const val SUDDEN_NANOS = 600_000_000L
 
         /**
          * Holding hands-off drift while lining up: deadband in m/s, command per m/s, and the most

@@ -13,6 +13,8 @@ internal actual object Synth {
 
     actual fun load(): Boolean = hasWebAudio()
 
+    actual fun sounding(): Boolean = contextRunning()
+
     actual fun nativeActiveVoices(): Int = voices
 
     actual fun nativeStart(voiceBudget: Int): Boolean {
@@ -54,11 +56,21 @@ internal actual object Synth {
 
     actual fun nativeRoom(amount: Float) = sendRoom(amount.toDouble())
 
+    actual fun nativeMusic(piece: Int, start: Int, fadeSeconds: Float) = sendMusic(piece, start, fadeSeconds.toDouble())
+
+    actual fun loadMusic(piece: Int, path: String) = nameMusic(piece, path)
+
     /** The synth's parameters per sound (kParams in synth.h). */
     private const val PARAMS = 9
 }
 
 private fun hasWebAudio(): Boolean = js("typeof AudioWorkletNode !== 'undefined'")
+
+/** The worklet is in, and the context isn't suspended. */
+private fun contextRunning(): Boolean = js("""{
+    const s = globalThis.__apogeeSynth;
+    return !!(s && s.node && s.ctx && s.ctx.state === 'running');
+}""")
 
 private fun ints(size: Int): JsAny = js("new Int32Array(size)")
 
@@ -77,7 +89,7 @@ private fun start(voiceBudget: Int, onVoices: (Int) -> Unit): Unit = js("""{
     if (s.ctx) return;
     s.send = (message, transfer) => {
         if (s.node) s.node.port.postMessage(message, transfer || []);
-        else if (message.type !== 'scene') s.queue.push(message);
+        else if (message.type !== 'scene') s.queue.push([message, transfer || []]);
     };
     try {
         s.ctx = new AudioContext({ latencyHint: 'interactive' });
@@ -106,7 +118,7 @@ private fun start(voiceBudget: Int, onVoices: (Int) -> Unit): Unit = js("""{
         };
         node.connect(ctx.destination);
         s.node = node;
-        for (const m of s.queue) node.port.postMessage(m);
+        for (const [m, transfer] of s.queue) node.port.postMessage(m, transfer);
         s.queue = [];
         wake();
     }).catch((e) => console.warn('ApogeeAudio: silent', e));
@@ -116,6 +128,8 @@ private fun stop(): Unit = js("""{
     const s = globalThis.__apogeeSynth;
     if (!s || !s.ctx) return;
     s.ctx.close().catch(() => {});
+    if (s.music) s.music.terminate();
+    s.music = null;
     s.ctx = null;
     s.node = null;
     s.queue = [];
@@ -146,4 +160,26 @@ private fun sendGains(gains: JsAny): Unit = js("""{
 private fun sendRoom(amount: Double): Unit = js("""{
     const s = globalThis.__apogeeSynth;
     if (s && s.send) s.send({ type: 'room', amount });
+}""")
+
+private fun sendMusic(piece: Int, start: Int, fade: Double): Unit = js("""{
+    const s = globalThis.__apogeeSynth;
+    if (s && s.send) s.send({ type: 'music', piece, start, fade });
+}""")
+
+/**
+ * Tells the music's worker (synth-music.js) where [piece]'s file is, starting it the first time.
+ * It fetches the file when the synth asks for the piece, over a port between the two.
+ */
+private fun nameMusic(piece: Int, path: String): Unit = js("""{
+    const s = globalThis.__apogeeSynth;
+    if (!s || !s.ctx) return;
+    if (!s.music) {
+        s.music = new Worker('synth-music.js');
+        s.music.onerror = (e) => console.warn('ApogeeAudio: no music', e.message);
+        const { port1, port2 } = new MessageChannel();
+        s.music.postMessage({ type: 'port', port: port1 }, [port1]);
+        s.send({ type: 'music-port', port: port2 }, [port2]);
+    }
+    s.music.postMessage({ type: 'file', piece, url: new URL(path, document.baseURI).href });
 }""")

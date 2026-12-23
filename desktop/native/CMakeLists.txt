@@ -25,6 +25,9 @@ find_package(Threads REQUIRED)
 add_library(apogee_audio SHARED
     engine_desktop.cpp
     ${CPP}/jni.cpp
+    ${CPP}/synth/music.cpp
+    ${CPP}/synth/music_decoder.cpp
+    ${CPP}/synth/music_thread.cpp
     ${CPP}/synth/synth.cpp)
 
 target_include_directories(apogee_audio PRIVATE ${CPP} ${CMAKE_CURRENT_SOURCE_DIR}/miniaudio ${JNI_INCLUDE_DIRS})
