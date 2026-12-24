@@ -52,6 +52,8 @@ import com.rm.apogee.server.ServerConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -381,6 +383,9 @@ class GameSession private constructor(
     /** The scope for terrain builds, so they can outlive a single frame. */
     private lateinit var terrainScope: CoroutineScope
 
+    /** Where the ground, sea and sky are built, until [stop]. */
+    private lateinit var buildScope: CoroutineScope
+
     /**
      * Supplies the renderer's terrain hand-off and the device's quality tier. Set once the GL
      * thread has judged the device.
@@ -435,6 +440,7 @@ class GameSession private constructor(
 
     fun start(scope: CoroutineScope) {
         terrainScope = scope
+        buildScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
         serverJob = hostedServer?.start(scope, SERVER_THREAD)
         clientJob = client.connect(scope)
         // Once the handshake lands, put the launched craft on the pad. The server refuses anything
@@ -484,6 +490,7 @@ class GameSession private constructor(
             scatterStreamer?.stop()
             terrainBuilder = null
         }
+        if (::buildScope.isInitialized) buildScope.cancel()
         frameBus.clear()
     }
 
@@ -508,7 +515,20 @@ class GameSession private constructor(
 
     /** Asks for the world to run at [rate] times real time. 0 pauses it. */
     suspend fun setWarp(rate: Double) {
+        warpHold.asked(rate)
         client.send(Command.SetWarp(rate))
+    }
+
+    private val warpHold = WarpHold()
+
+    /** Pauses the world while it can't be seen, unless it already is. */
+    suspend fun holdWarp() {
+        if (warpHold.hold()) client.send(Command.SetWarp(0.0))
+    }
+
+    /** Goes on in real time, if [holdWarp] paused it and the player hasn't said otherwise since. */
+    suspend fun releaseWarp() {
+        if (warpHold.release()) client.send(Command.SetWarp(1.0))
     }
 
     /** Takes craft [id] out of the world for good. */
@@ -1800,6 +1820,14 @@ class GameSession private constructor(
         if (timeBuild) synchronized(buildNanos) { buildNanos[part] += nanos; buildBytes[part] += bytes }
     }
 
+    /** Debug: how long chunks took to build since the last call, as a line, or null. */
+    fun takeChunkReport(): String? {
+        val builder = terrainBuilder ?: return null
+        val finest = builder.finestTimes.take()
+        val rest = builder.otherTimes.take()
+        return if (finest == null && rest == null) null else "finest ${finest ?: "none"} | others ${rest ?: "none"}"
+    }
+
     /** Each part of building a frame, averaged since the last call, as a line, or null. */
     fun takeBuildReport(): String? = synchronized(buildNanos) {
         if (buildFrames == 0) return null
@@ -2172,15 +2200,15 @@ class GameSession private constructor(
                 // On the map, the ground's detail follows the map's camera, as it would for a craft
                 // that high.
                 attractor.toBodyFixed(cameraPosition, bodyRotation, mapTerrainCamera)
-                builder.followCraft(attractor, mapTerrainCamera, attractor.heightAboveTerrain(cameraPosition, mapTerrainCamera), terrainScope)
+                builder.followCraft(attractor, mapTerrainCamera, attractor.heightAboveTerrain(cameraPosition, mapTerrainCamera), buildScope)
             } else builder.followCraft(
                 attractor,
                 bodyFixedCamera,
                 attractor.heightAboveTerrain(focusState.position, bodyFixedCamera),
-                terrainScope,
+                buildScope,
                 cloudScene?.takeIf { it.body === attractor && !debugNoFarFlood }?.tsunamis?.field?.flood,
             )
-            builder.requestGlobe(attractor, terrainScope)
+            builder.requestGlobe(attractor, buildScope)
             drawFarSurface = builder.farSurfaceNeeded
             chunkRange = builder.chunkRange
             scatterStreamer?.follow(
@@ -2189,7 +2217,7 @@ class GameSession private constructor(
                 attractor.heightAboveTerrain(focusState.position, bodyFixedCamera),
                 client.felledScatter,
                 client.felledRevision,
-                terrainScope,
+                buildScope,
             ) { stoneClearings.around(attractor, bodyFixedCamera, client.vessels) { designRadii.of(it.design) } }
         }
 
@@ -2250,14 +2278,14 @@ class GameSession private constructor(
         val weatherConfig = client.weather
         val clouds = if (weatherConfig != null && attractor.atmosphere != null) {
             cloudScene?.takeIf { it.body === attractor && it.config == weatherConfig }
-                ?: CloudScene(attractor, weatherConfig, terrainQuality ?: QualityTier.MEDIUM, terrainScope) { t -> system.sunDirection(attractor.id, Vec3.zero(), t) }
+                ?: CloudScene(attractor, weatherConfig, terrainQuality ?: QualityTier.MEDIUM, buildScope) { t -> system.sunDirection(attractor.id, Vec3.zero(), t) }
                     .also { cloudScene = it }
         } else null
         if (clouds == null) cloudScene = null
         // No air, so no clouds, but solid ground can still quake.
         val airless = if (weatherConfig != null && attractor.atmosphere == null && attractor.terrain != null && weatherConfig.intensity.rare > 0.0) {
             airlessQuakes?.takeIf { it.body === attractor && it.config == weatherConfig }
-                ?: AirlessQuakes(attractor, weatherConfig, terrainQuality ?: QualityTier.MEDIUM, terrainScope).also { airlessQuakes = it }
+                ?: AirlessQuakes(attractor, weatherConfig, terrainQuality ?: QualityTier.MEDIUM, buildScope).also { airlessQuakes = it }
         } else null
         if (airless == null) airlessQuakes = null
         if (airless != null) {
@@ -2298,7 +2326,7 @@ class GameSession private constructor(
             seaScene?.takeIf { it.body === attractor && it.config == weatherConfig }
                 ?: SeaScene(
                     attractor, system.bodies.values.firstOrNull { it.parentId == attractor.id && it.orbit != null },
-                    weatherConfig, terrainQuality ?: QualityTier.MEDIUM, terrainScope,
+                    weatherConfig, terrainQuality ?: QualityTier.MEDIUM, buildScope,
                 ).also { seaScene = it }
         } else null
         if (sea == null) seaScene = null
@@ -3447,7 +3475,7 @@ class GameSession private constructor(
         val time = if (replica != null) prediction.renderTime() ?: renderTime else client.viewTime
         val target = client.vessel(localTarget)?.latest?.takeIf { it.referenceBodyId == bodyId }
         planner.ask(
-            terrainScope,
+            buildScope,
             PathPlanner.Ask(
                 bodyId, position, velocity, time, burnsOf(focus),
                 mass = replica?.body?.mass ?: 0.0,
@@ -3827,8 +3855,11 @@ class GameSession private constructor(
             farGlobeCache[body.id]?.let { return it }
             if (!farGlobesBuilding.add(body.id)) return null
         }
-        terrainScope.launch(FAR_GLOBES) {
-            val globe = com.rm.apogee.render.PlanetMesh.buildGlobe(body.terrain, body.radius, if (com.rm.apogee.render.GiantLook.isGiant(body.id)) FAR_GIANT_RINGS else FAR_GLOBE_RINGS, body.id, blend = true)
+        buildScope.launch(FAR_GLOBES) {
+            val rings = if (com.rm.apogee.render.GiantLook.isGiant(body.id)) FAR_GIANT_RINGS else FAR_GLOBE_RINGS
+            val slices = sliceQueue()
+            val globe = if (slices == null) com.rm.apogee.render.PlanetMesh.buildGlobe(body.terrain, body.radius, rings, body.id, blend = true)
+                else com.rm.apogee.render.PlanetMesh.buildGlobeInSlices(body.terrain, body.radius, rings, body.id, blend = true) { slices.pauseIfDue() }
             synchronized(farGlobeCache) {
                 farGlobeCache[body.id] = globe
                 farGlobesBuilding.remove(body.id)
@@ -4173,7 +4204,7 @@ class GameSession private constructor(
         val field = attractor.terrain as? com.rm.apogee.core.terrain.TerrainField ?: return
         val built = pavings[attractor.id]
         if (built == null) {
-            if (pavingAsked.add(attractor.id)) terrainScope.launch(Dispatchers.Default) {
+            if (pavingAsked.add(attractor.id)) buildScope.launch(BUILDERS) {
                 pavings[attractor.id] = com.rm.apogee.render.Paving.build(field)
                     ?: com.rm.apogee.render.Paving.Built(Vec3(), emptyList())
             }

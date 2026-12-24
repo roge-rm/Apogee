@@ -111,7 +111,7 @@ class QuakeScene(
         if (dustDue) { dustAt = time; dustFrom.setTo(camera) }
         val at = camera.copy()
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 if (checkDue) felt = reaches(at, time)
                 if (dustDue) dust = dustAt(at, time)
@@ -138,7 +138,7 @@ class QuakeScene(
         allAt = time
         // One worker at a time: they share the worker's quakes.
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try { all = listAll(time) } finally { listing = false }
         }
         return all

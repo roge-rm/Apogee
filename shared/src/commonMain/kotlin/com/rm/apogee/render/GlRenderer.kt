@@ -1,5 +1,6 @@
 package com.rm.apogee.render
 
+import com.rm.apogee.render.ProgramKind.*
 import com.rm.apogee.render.gl.GLES30
 import com.rm.apogee.render.gl.GlData
 import com.rm.apogee.core.math.Mat4
@@ -43,6 +44,9 @@ class GlRenderer(
     /** Published for the debug overlay, and read from the UI thread. */
     val lastFrameTimeNanos = AtomicLong(0)
 
+    /** Debug: how long the frames took, from one draw to the next. */
+    val frameTimes = TimeSpread()
+
     /** Frames drawn since the start, for the debug performance log. */
     val framesDrawn = AtomicLong(0)
 
@@ -52,6 +56,8 @@ class GlRenderer(
      */
     @Volatile var timePasses = false
     @Volatile var debugCpuTiming = false
+    /** Debug: don't wait for the display, so the frame rate shows all a device can do. */
+    @Volatile var debugFreeRun = false
     @Volatile var debugNoCloudCulling = false
     @Volatile var debugLegacyTsunamiTerrain = false
     @Volatile var debugNoAshVeil = false
@@ -109,13 +115,12 @@ class GlRenderer(
         line
     }
 
+    private val programs = Programs({ ShaderProgram(it.vertex(), it.fragment(), it.label) }, ShaderProgram::release)
+
     @Volatile var qualityChoice: QualityTier? = null
     private var detectedQuality = QualityTier.MEDIUM
     @Volatile var qualityTier: QualityTier = QualityTier.MEDIUM
         private set
-
-    private var vesselProgram: ShaderProgram? = null
-    private var skyProgram: ShaderProgram? = null
 
     // How much sun reaches the camera this frame, and the fog as it looks in it.
     private var frameDaylight = 1f
@@ -133,13 +138,7 @@ class GlRenderer(
     private val frameWater = FloatArray(3) { 1f }
     private val scratchLamp = Vec3()
     private val frameFog = FloatArray(3)
-    private var terrainProgram: ShaderProgram? = null
 
-    /** The terrain without tsunami work, for frames with none near. See [Shaders.TERRAIN_VERTEX_CALM]. */
-    private var terrainCalmProgram: ShaderProgram? = null
-
-    /** The terrain with a tsunami near on the LOW tier. See [Shaders.TERRAIN_FRAGMENT_LOW]. */
-    private var terrainLowProgram: ShaderProgram? = null
     private var legacyTerrainProgram: ShaderProgram? = null
     private var legacyTerrainLowProgram: ShaderProgram? = null
 
@@ -165,6 +164,7 @@ class GlRenderer(
     private val chunkMeshes = HashMap<ChunkKey, TerrainMesh>()
     private val chunkShownAt = HashMap<ChunkKey, Long>()
     private var drawnChunks = emptySet<ChunkKey>()
+    private val chunkOrder = ChunkOrder()
 
     /**
      * One mesh per distinct shape, built the first time it's seen. Keyed by the shape value, so
@@ -172,7 +172,6 @@ class GlRenderer(
      * handle in it is dangling then.
      */
     private val meshes = HashMap<Pair<com.rm.apogee.core.part.Shape, Int>, Mesh>()
-    private var lineProgram: ShaderProgram? = null
     /** Reused across frames. Orbits are uploaded again, not reallocated. */
     private val lineMeshes = ArrayList<LineMesh>()
     private var emptyVao = IntArray(1)
@@ -234,7 +233,7 @@ class GlRenderer(
         val mesh = seaMesh ?: return
         val sea = mesh.surface ?: return
         val field = world.tsunami.takeIf { qualityTier != QualityTier.LOW && world.water !== WorldView.AURANTIA_WATER }
-        val shader = (if (field == null) seaBakedProgram else seaProgram) ?: return
+        val shader = programs[if (field == null) SEA_BAKED else SEA]
         shader.use()
         shader.setMat4("uViewProjection", nearViewProjection.m)
         placeSea(sea, cameraPos, shader, frameTime, world.warp)
@@ -272,20 +271,14 @@ class GlRenderer(
     private var farMap: ShadowMap? = null
     private val nearFrustum = ShadowFrustum()
     private val farFrustum = ShadowFrustum()
-    private var vesselDepth: ShaderProgram? = null
 
-    /** The shadow pass's solid items many to a call, as the main pass draws them. See [drawShadowBatches]. */
-    private var vesselDepthInstanced: ShaderProgram? = null
     private val shadowBuffer = IntArray(1)
     private val shadowGroups = LinkedHashMap<com.rm.apogee.core.part.Shape, Array<IntList?>>()
     private val shadowCommands = IntList()
     private val shadowShapes = ArrayList<com.rm.apogee.core.part.Shape>()
     private val shadowCaps = IntList()
-    private var seaProgram: ShaderProgram? = null
-    private var seaBakedProgram: ShaderProgram? = null
     private var seaMesh: SeaMesh? = null
     private val seaOrigin = Vec3()
-    private var terrainDepth: ShaderProgram? = null
     private var nearOn = false
     private var farOn = false
     private var farValid = false
@@ -318,6 +311,7 @@ class GlRenderer(
 
     /** A GL context exists, new or made again, so everything's built for it. On the GL thread. */
     fun onSurfaceCreated() {
+        val setupStarted = System.nanoTime()
         detectedQuality = detectTier()
         qualityTier = qualityChoice ?: detectedQuality
         onTierDetected(detectedQuality)
@@ -331,31 +325,20 @@ class GlRenderer(
         // constructor. Anything cached across this boundary is a dangling name.
         releaseGlObjects()
 
-        vesselProgram = ShaderProgram(Shaders.VESSEL_VERTEX, Shaders.VESSEL_FRAGMENT, "vessel")
-        cloudProgram = ShaderProgram(Shaders.CLOUD_INSTANCED_VERTEX, Shaders.CLOUD_INSTANCED_FRAGMENT, "cloud")
         GLES30.glGenBuffers(1, instanceBuffer, 0)
         GLES30.glGenBuffers(1, solidBuffer, 0)
-        skyProgram = ShaderProgram(Shaders.SKY_VERTEX, Shaders.SKY_FRAGMENT, "sky")
-        terrainProgram = ShaderProgram(Shaders.TERRAIN_VERTEX_TEXTURE, Shaders.TERRAIN_FRAGMENT, "terrain")
-        terrainCalmProgram = ShaderProgram(Shaders.TERRAIN_VERTEX_CALM, Shaders.TERRAIN_FRAGMENT_CALM, "terrain-calm")
-        terrainLowProgram = ShaderProgram(Shaders.TERRAIN_VERTEX_TEXTURE, Shaders.TERRAIN_FRAGMENT_LOW, "terrain-low")
-        lineProgram = ShaderProgram(Shaders.LINE_VERTEX, Shaders.LINE_FRAGMENT, "line")
 
         globeMesh = TerrainMesh()
         uploadedGlobe = 0
         chunkIndices = SharedIndexBuffer(TerrainChunk.indices)
-        scatterRenderer = ScatterRenderer().also { it.shadows = { program -> applyShadowUniforms(program, true); applyLamps(program, true) } }
-        particleRenderer = ParticleRenderer()
-        vesselDepth = ShaderProgram(Shaders.VESSEL_VERTEX, Shaders.DEPTH_FRAGMENT, "vessel-depth")
-        vesselDepthInstanced = ShaderProgram(Shaders.CLOUD_INSTANCED_VERTEX, Shaders.DEPTH_FRAGMENT, "vessel-depth-instanced")
+        scatterRenderer = ScatterRenderer({ programs[SCATTER] }, { programs[SCATTER_DEPTH] }).also { it.shadows = { program -> applyShadowUniforms(program, true); applyLamps(program, true) } }
+        particleRenderer = ParticleRenderer { programs[PARTICLES] }
         GLES30.glGenBuffers(1, shadowBuffer, 0)
-        seaProgram = ShaderProgram(Shaders.SEA_VERTEX, Shaders.SEA_FRAGMENT, "sea")
-        seaBakedProgram = ShaderProgram(Shaders.SEA_VERTEX_BAKED, Shaders.SEA_FRAGMENT_BAKED, "sea-baked")
-        terrainDepth = ShaderProgram(Shaders.TERRAIN_VERTEX, Shaders.DEPTH_FRAGMENT, "terrain-depth")
 
         // The sky shader makes its own vertices, but GLES still needs a bound VAO to draw.
         GLES30.glGenVertexArrays(1, emptyVao, 0)
         makeStandIns()
+        com.rm.apogee.platform.Log.i("ApogeePerf", "GL setup %.0f ms".format((System.nanoTime() - setupStarted) / 1e6))
     }
 
     fun onSurfaceChanged(width: Int, height: Int) {
@@ -366,10 +349,19 @@ class GlRenderer(
         GLES30.glViewport(0, 0, viewportWidth, viewportHeight)
     }
 
+    /**
+     * Readies the programs a flight may come to need, one a frame. A new tier is drawn with once it
+     * has all of its own.
+     */
+    private fun readyPrograms(flying: Boolean) {
+        val wanted = qualityChoice ?: detectedQuality
+        val shadows = (shadowChoice ?: ShadowQuality.defaultFor(wanted)).on
+        if (!flying || programs.warm(Programs.forFlight(wanted, shadows))) qualityTier = wanted
+    }
+
     fun onDrawFrame() {
-        qualityTier = qualityChoice ?: detectedQuality
         val now = System.nanoTime()
-        if (lastDrawNanos != 0L) lastFrameTimeNanos.set(now - lastDrawNanos)
+        if (lastDrawNanos != 0L) { lastFrameTimeNanos.set(now - lastDrawNanos); frameTimes.add(now - lastDrawNanos) }
         lastDrawNanos = now
         framesDrawn.incrementAndGet()
         com.rm.apogee.platform.AllocProbe.threadBytes?.let { probe ->
@@ -386,6 +378,7 @@ class GlRenderer(
         frameBus.drawInterval = playback.drawInterval
         if (pair == null) return
         val latest = pair.latest
+        readyPrograms(flying = latest.world != null)
         // Null where the two frames don't blend, so everything's drawn where the latest has it.
         val previous = pair.previous.takeIf { playback.blending }
         val alpha = playback.alpha
@@ -453,8 +446,8 @@ class GlRenderer(
             mark(2)
             uploadPendingTerrain()
             mark(3)
-            drawGlobe(world, cameraPos, atmosphereFactor, chunks)
             chunksFar = terrainSource.chunksFar
+            drawGlobe(world, cameraPos, atmosphereFactor, chunks)
             if (chunksFar) drawChunks(world, cameraPos, atmosphereFactor, chunks, far = true)
             mark(4)
             drawItems(latest.farItems, null, latest, 0.0, cameraPos, farViewProjection.m)
@@ -606,7 +599,7 @@ class GlRenderer(
         aspect: Double,
         atmosphereFactor: Float,
     ) {
-        val shader = skyProgram ?: return
+        val shader = programs[SKY]
         shader.use()
         // The sky is behind everything, so it neither tests nor writes depth.
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -805,9 +798,9 @@ class GlRenderer(
      */
     private fun drawFarGlobes(globes: List<FarGlobe>, world: WorldView, cameraPos: Vec3, atmosphereFactor: Float) {
         if (globes.isEmpty()) return
-        val shader = terrainCalmProgram ?: return
+        val shader = programs[TERRAIN_WHOLE]
         shader.use()
-        // The calm program may not have drawn this frame's ground, so set its water and lamps here.
+        // This program may not have drawn this frame's ground, so set its water and lamps here.
         applyLamps(shader, false)
         for (far in globes) {
             val mesh = farGlobeMeshes.getOrPut(far.id) { TerrainMesh().also { it.upload(far.globe.vertices, far.globe.indices) } }
@@ -818,10 +811,8 @@ class GlRenderer(
             shader.setVec3("uBodyCentre", farGlobeCentre.x.toFloat(), farGlobeCentre.y.toFloat(), farGlobeCentre.z.toFloat())
             shader.setFloat("uSeaReach", 0f)
             shader.setFloat("uTide", 0f)
-            applyTsunami(shader, null, far.radius, cameraPos, 0.0)
             shader.setFloat("uMethane", if (far.id == "aurantia") 1f else 0f)
             shader.setFloat("uHasAtmosphere", if (far.hasAir) 1f else 0f)
-            shader.setFloat("uDiscardNearer", 0f)
             shader.setFloat("uSkyBody", 1f)
             shader.setVec3("uFarRim", far.rim[0], far.rim[1], far.rim[2])
             shader.setVec4("uFarDust", far.dustColour[0], far.dustColour[1], far.dustColour[2], far.dust)
@@ -834,18 +825,20 @@ class GlRenderer(
 
     /** The terrain program for [world]: the tsunami one only with a tsunami near, its cheaper one on LOW. */
     private fun terrainFor(world: WorldView): ShaderProgram? = when {
-        world.tsunami == null || debugNoTsunamiTerrain -> terrainCalmProgram
+        world.tsunami == null || debugNoTsunamiTerrain -> programs[TERRAIN_CALM]
         debugLegacyTsunamiTerrain && qualityTier == QualityTier.LOW -> legacyTerrainLowProgram
             ?: ShaderProgram(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT_LOW, "terrain-low-legacy").also { legacyTerrainLowProgram = it }
         debugLegacyTsunamiTerrain -> legacyTerrainProgram
             ?: ShaderProgram(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT, "terrain-legacy").also { legacyTerrainProgram = it }
-        qualityTier == QualityTier.LOW -> terrainLowProgram
-        else -> terrainProgram
+        qualityTier == QualityTier.LOW -> programs[TERRAIN_LOW]
+        else -> programs[TERRAIN]
     }
 
     /** The whole body, for the view from any distance. */
     private fun drawGlobe(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float, chunks: List<DrawEntry>) {
-        val shader = terrainFor(world) ?: return
+        // A little inside the chunks' reach, so there's no gap. The frame can be older than the list.
+        val covered = if (chunks.isEmpty()) 0.0 else world.chunkRange * 0.85
+        val shader = terrainFor(world)?.let { if (covered <= 0.0 && it === programs.peek(TERRAIN_CALM)) programs[TERRAIN_WHOLE] else it } ?: return
         val mesh = globeMesh ?: return
         if (!mesh.isReady || !world.drawFarSurface) return
         // Just into another world's pull, the last world's globe isn't drawn at this one's size.
@@ -858,9 +851,7 @@ class GlRenderer(
         applySurfaceUniforms(shader, world, atmosphereFactor, cameraPos)
         applyShadowUniforms(shader, false)
         applyLamps(shader, false)
-        // A little inside the chunks' reach, so there's no gap. The frame can be older than the list.
-        val covered = if (chunks.isEmpty()) 0.0 else world.chunkRange * 0.85
-        shader.setFloat("uDiscardNearer", covered.toFloat())
+        if (shader !== programs.peek(TERRAIN_WHOLE)) shader.setFloat("uDiscardNearer", covered.toFloat())
         drawPatches(mesh, globePatches, shader, NO_OFFSET, interpolatedBodyRotation, world.radius, cameraPos, covered)
         shader.setFloat("uGlobe", 0f)
     }
@@ -929,6 +920,7 @@ class GlRenderer(
     private fun drawChunks(world: WorldView, cameraPos: Vec3, atmosphereFactor: Float, list: List<DrawEntry>, far: Boolean) {
         val projection = if (far) farViewProjection else nearViewProjection
         val tsunamiShader = terrainFor(world) ?: return
+        val allCalm = tsunamiShader === programs.peek(TERRAIN_CALM)
         val indices = chunkIndices ?: return
 
         // Upload a few new ones per frame: each is a buffer allocation and copy, and dozens at once
@@ -973,15 +965,14 @@ class GlRenderer(
             waterMargin += wave + TsunamiFlood.MAX_LEVEL
         }
         val morphFocus = terrainSource.focus()
-        for (entry in list) {
-            val chunk = entry.chunk
-            val mesh = chunkMeshes[chunk.key] ?: continue
+        chunkOrder.clear()
+        for (k in list.indices) {
+            val chunk = list[k].chunk
+            if (chunk.key !in chunkMeshes) continue
             if (chunk.key !in drawnChunks || chunk.key !in chunkShownAt) {
                 chunkShownAt[chunk.key] = if (chunk.key.parent in drawnChunks) now else now - TERRAIN_MORPH_NANOS
             }
-            val appeared = chunkShownAt.getValue(chunk.key)
-            val arrival = GridMorph.smooth(0.0, TERRAIN_MORPH_NANOS.toDouble(), (now - appeared).toDouble()).toFloat()
-            if (arrival == 1f) terrainSource.markSettled(chunk.key)
+            if (now - chunkShownAt.getValue(chunk.key) >= TERRAIN_MORPH_NANOS) terrainSource.markSettled(chunk.key)
             interpolatedBodyRotation.rotate(chunk.centre, scratchChunkCentre)
             // Reject only whole spheres outside the view, including any water they may draw.
             // The legacy path keeps the original ground-only check behind the camera.
@@ -990,9 +981,21 @@ class GlRenderer(
                 if ((scratchChunkCentre dot cameraForward) < -chunk.boundingRadius) continue
             } else if (!terrainVisibility.visible(scratchChunkCentre, chunk.waterRadius + waterMargin,
                     interpolatedCameraRot, tanY, aspect)) continue
-            scratchChunkCentre.addInPlace(cameraPos)
-            val program = if (!debugLegacyTsunamiTerrain && tsunamiSafeGround(chunk, world.radius, world.tide))
-                terrainCalmProgram ?: tsunamiShader else tsunamiShader
+            chunkOrder.add(k, scratchChunkCentre.length - chunk.boundingRadius,
+                if (!allCalm && (debugLegacyTsunamiTerrain || !tsunamiSafeGround(chunk, world.radius, world.tide))) ChunkShade.TSUNAMI
+                else if (chunk.drawsCoast) ChunkShade.COAST else ChunkShade.PLAIN)
+        }
+        chunkOrder.sort()
+        for (k in 0 until chunkOrder.size) {
+            val entry = list[chunkOrder.index(k)]
+            val chunk = entry.chunk
+            val mesh = chunkMeshes[chunk.key] ?: continue
+            interpolatedBodyRotation.rotate(chunk.centre, scratchChunkCentre)
+            val program = when (chunkOrder.shade(k)) {
+                ChunkShade.PLAIN -> programs[TERRAIN_PLAIN]
+                ChunkShade.COAST -> programs[TERRAIN_WHOLE]
+                ChunkShade.TSUNAMI -> tsunamiShader
+            }
             if (shader !== program) {
                 shader = program
                 program.use()
@@ -1002,8 +1005,9 @@ class GlRenderer(
                 applyShadowUniforms(program, !far)
                 applyLamps(program, !far)
                 program.setMat4("uViewProjection", projection.m)
-                program.setFloat("uDiscardNearer", 0f)
+                if (program !== programs.peek(TERRAIN_WHOLE) && program !== programs.peek(TERRAIN_PLAIN)) program.setFloat("uDiscardNearer", 0f)
             }
+            val arrival = GridMorph.smooth(0.0, TERRAIN_MORPH_NANOS.toDouble(), (now - chunkShownAt.getValue(chunk.key)).toDouble()).toFloat()
             program.setFloat("uMorph", 1f - entry.detailAt(morphFocus) * arrival)
             program.setFloat("uSkirtDrop", TerrainChunk.skirtDrop(world.radius, chunk.key.level).toFloat())
             modelMatrix.setFromTrs(scratchChunkCentre, interpolatedBodyRotation, cameraPos)
@@ -1061,7 +1065,7 @@ class GlRenderer(
         shader.setVec3("uBodyCentre", (-cameraPos.x).toFloat(), (-cameraPos.y).toFloat(), (-cameraPos.z).toFloat())
         shader.setFloat("uSeaReach", if (world.sea != null) world.seaReach.toFloat() else 0f)
         shader.setFloat("uTide", world.tide.toFloat())
-        if (shader !== terrainCalmProgram) applyTsunami(shader, world.tsunami, world.radius, cameraPos, frameTime)
+        if (shader !== programs.peek(TERRAIN_CALM) && shader !== programs.peek(TERRAIN_WHOLE) && shader !== programs.peek(TERRAIN_PLAIN)) applyTsunami(shader, world.tsunami, world.radius, cameraPos, frameTime)
         shader.setFloat("uMethane", if (world.water === WorldView.AURANTIA_WATER) 1f else 0f)
         world.sky.seaSky.let { shader.setVec3("uSeaSky", it[0], it[1], it[2]) }
     }
@@ -1084,7 +1088,7 @@ class GlRenderer(
         shader.setVec3("uTsunamiEast", tsunamiScratch.x.toFloat(), tsunamiScratch.y.toFloat(), tsunamiScratch.z.toFloat())
         interpolatedBodyRotation.rotate(field.north, tsunamiScratch)
         shader.setVec3("uTsunamiNorth", tsunamiScratch.x.toFloat(), tsunamiScratch.y.toFloat(), tsunamiScratch.z.toFloat())
-        if (shader === terrainProgram || shader === terrainLowProgram || shader === seaProgram) {
+        if (shader === programs.peek(TERRAIN) || shader === programs.peek(TERRAIN_LOW) || shader === programs.peek(SEA)) {
             applyTsunamiTexture(field)
             shader.setInt("uTsunamiField", 5)
         } else {
@@ -1171,7 +1175,7 @@ class GlRenderer(
      */
     private fun drawLines(frame: RenderFrame, cameraPos: Vec3) {
         if (frame.lines.isEmpty()) return
-        val shader = lineProgram ?: return
+        val shader = programs[LINE]
         shader.use()
         shader.setMat4("uViewProjection", farViewProjection.m)
         modelMatrix.setIdentity()
@@ -1283,9 +1287,9 @@ class GlRenderer(
         if (!translucentDeferred) return
         translucentDeferred = false
         if (translucent.isEmpty()) return
-        val shader = vesselProgram ?: return
+        val shader = programs[VESSEL]
         setItemUniforms(shader, latest, nearViewProjection.m)
-        cloudProgram?.let { setItemUniforms(it, latest, nearViewProjection.m); it.setFloat("uWrap", 1f); it.setFloat("uReceivesShadow", 0f) }
+        programs[CLOUD].let { setItemUniforms(it, latest, nearViewProjection.m); it.setFloat("uWrap", 1f); it.setFloat("uReceivesShadow", 0f) }
         shader.use()
         drawTranslucentPass(latest.items, alpha, cameraPos, shader)
     }
@@ -1313,9 +1317,9 @@ class GlRenderer(
         deferTranslucent: Boolean = false,
     ) {
         if (items.isEmpty()) return
-        val shader = vesselProgram ?: return
+        val shader = programs[VESSEL]
         setItemUniforms(shader, latest, viewProjection)
-        cloudProgram?.let { setItemUniforms(it, latest, viewProjection); it.setFloat("uWrap", 1f); it.setFloat("uReceivesShadow", 0f) }
+        programs[CLOUD].let { setItemUniforms(it, latest, viewProjection); it.setFloat("uWrap", 1f); it.setFloat("uReceivesShadow", 0f) }
         shader.use()
 
         // Solid things first, then see-through ones (cloud) far to near with blending on and depth
@@ -1323,7 +1327,7 @@ class GlRenderer(
         matchPrevious(items, previousItems)
         translucent.clear()
         // Solid parts by shape, many per call. The Cape's buildings alone are some 800 pieces.
-        val batching = cloudProgram != null && solidBuffer[0] != 0
+        val batching = solidBuffer[0] != 0
         val tanY = tan(latest.fovYRadians * 0.5)
         val aspect = viewportWidth.toDouble() / viewportHeight
         for ((index, item) in items.withIndex()) {
@@ -1363,7 +1367,7 @@ class GlRenderer(
      * is drawn instanced, with each piece's place, colour and glow in its instance.
      */
     private fun drawSolidBatches(items: List<RenderItem>, alpha: Double, cameraPos: Vec3, shader: ShaderProgram) {
-        val instanced = cloudProgram ?: return
+        val instanced = programs[CLOUD]
         commands.clear()
         commandShapes.clear()
         solidCaps.clear()
@@ -1406,7 +1410,7 @@ class GlRenderer(
      * of a shape all at once.
      */
     private fun drawShadowBatches(items: List<RenderItem>, alpha: Double, cameraPos: Vec3, shader: ShaderProgram) {
-        val instanced = vesselDepthInstanced ?: return
+        val instanced = programs[VESSEL_DEPTH_INSTANCED]
         shadowCommands.size = 0
         shadowCaps.size = 0
         shadowShapes.clear()
@@ -1508,8 +1512,8 @@ class GlRenderer(
      * a time with a call per shape, and anything else one by one in its place. Clouds and rain retain exact order; neighbouring identical meshes still share a call.
      */
     private fun drawTranslucent(items: List<RenderItem>, alpha: Double, cameraPos: Vec3, shader: ShaderProgram) {
-        val clouds = cloudProgram
-        if (clouds == null || instanceBuffer[0] == 0) {
+        val clouds = programs[CLOUD]
+        if (instanceBuffer[0] == 0) {
             for (index in translucent) drawItem(items[index], partners[index], alpha, cameraPos, shader)
             return
         }
@@ -1604,7 +1608,6 @@ class GlRenderer(
         return floats
     }
 
-    private var cloudProgram: ShaderProgram? = null
     private val instanceBuffer = IntArray(1)
     private var instanceData = FloatArray(Mesh.INSTANCE_FLOATS * 512)
     private var instanceBytes: GlData? = null
@@ -1773,13 +1776,13 @@ class GlRenderer(
         val latestFocus = latest.shadowFocus ?: focus
         nearFrustum.update(toLight, focus, cameraPos, reach, reach + 400.0, size)
         map.begin()
-        val shader = vesselDepth ?: return
+        val shader = programs[VESSEL_DEPTH]
         shader.use()
         shader.setMat4("uViewProjection", nearFrustum.viewProjection)
         shadowMatcher.match(latest.items, previous?.items, carry)
         // By shape, many to a call where there's more than one, as the main pass draws them. One
         // call each was 800 calls a frame for the launch complex alone.
-        val batching = vesselDepthInstanced != null && shadowBuffer[0] != 0
+        val batching = shadowBuffer[0] != 0
         for ((index, item) in latest.items.withIndex()) {
             // Solid, lit things cast shadows, not cloud, flame, vapour or rain.
             if (item.color[3] < 0.999f || item.ambient >= 1f || item.wrap || item.shape is CloudPuff || item.decal > 0) continue
@@ -1829,7 +1832,7 @@ class GlRenderer(
         val ground = Vec3().setTo(cameraFixed).normalizeInPlace().mulInPlace(world.radius)
         farFrustum.aim(lightFixed, ground, reach, reach + 15_000.0, size)
         farFrustum.place(cameraFixed, interpolatedBodyRotation)
-        val shader = terrainDepth ?: return
+        val shader = programs[TERRAIN_DEPTH]
         // Barely pushed back. In a low sun the ground is steep to the light (a texel's slope is 100
         // m of depth at dawn), and the usual push hid every shadow near its ridge. The receivers'
         // normal offset does the rest.
@@ -2007,6 +2010,9 @@ class GlRenderer(
     /** Where the drawer's part pictures are asked for and handed back. */
     @Volatile var thumbnails: PartThumbnails? = null
 
+    /** Whether the context has just been lost, for a host that can lose it partway through a frame. */
+    var contextLost: () -> Boolean = { false }
+
     private val thumbFbo = IntArray(1)
     private val thumbColour = IntArray(1)
     private val thumbDepth = IntArray(1)
@@ -2022,8 +2028,7 @@ class GlRenderer(
      */
     private fun drawThumbnails() {
         val source = thumbnails ?: return
-        var job = source.next() ?: return
-        var drawn = 0
+        if (!source.waiting) return
         if (!thumbTarget) {
             GLES30.glGenFramebuffers(1, thumbFbo, 0)
             GLES30.glGenRenderbuffers(1, thumbColour, 0)
@@ -2044,7 +2049,7 @@ class GlRenderer(
         nearOn = false; farOn = false; cloudOn = 0f
         frameDaylight = 1f
         nightDim(CLEAR_FOG_COLOR, 1f, frameFog)
-        while (true) {
+        source.drawWaiting(THUMBS_PER_FRAME, contextLost) { job ->
             // Drawn at twice the picture's size, in the corner of a target big enough for the largest.
             val render = job.size * 2
             GLES30.glViewport(0, 0, render, render)
@@ -2057,10 +2062,7 @@ class GlRenderer(
             GLES30.glReadPixels(0, 0, render, render, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, thumbPixels)
             thumbPixels.getBytes(thumbBytes, render * render * 4)
             // Read bottom row first, so flipped, and halved for smooth edges.
-            source.done(job.key, halved(thumbBytes, render), job.size)
-            // Only taken off the queue once there's time to draw it.
-            if (++drawn >= THUMBS_PER_FRAME) break
-            job = source.next() ?: break
+            halved(thumbBytes, render)
         }
         nearOn = near; farOn = far; cloudOn = cloud
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -2105,17 +2107,12 @@ class GlRenderer(
     }
 
     private fun releaseGlObjects() {
+        programs.release()
         // Names from a lost context are gone with it, and made again when next needed.
         thumbTarget = false
-        vesselProgram?.release(); vesselProgram = null
-        cloudProgram?.release(); cloudProgram = null
         if (instanceBuffer[0] != 0) { GLES30.glDeleteBuffers(1, instanceBuffer, 0); instanceBuffer[0] = 0 }
         if (solidBuffer[0] != 0) { GLES30.glDeleteBuffers(1, solidBuffer, 0); solidBuffer[0] = 0 }
-        skyProgram?.release(); skyProgram = null
         roomProgram?.release(); roomProgram = null
-        terrainProgram?.release(); terrainProgram = null
-        terrainCalmProgram?.release(); terrainCalmProgram = null
-        terrainLowProgram?.release(); terrainLowProgram = null
         legacyTerrainProgram?.release(); legacyTerrainProgram = null
         legacyTerrainLowProgram?.release(); legacyTerrainLowProgram = null
         cloudShellProgram?.release(); cloudShellProgram = null
@@ -2143,18 +2140,12 @@ class GlRenderer(
         particleRenderer?.release(); particleRenderer = null
         meshes.values.forEach { it.release() }
         meshes.clear()
-        lineProgram?.release(); lineProgram = null
         lineMeshes.forEach { it.release() }
         lineMeshes.clear()
         nearMap?.release(); nearMap = null
         farMap?.release(); farMap = null
-        vesselDepth?.release(); vesselDepth = null
-        vesselDepthInstanced?.release(); vesselDepthInstanced = null
         if (shadowBuffer[0] != 0) { GLES30.glDeleteBuffers(1, shadowBuffer, 0); shadowBuffer[0] = 0 }
-        seaProgram?.release(); seaProgram = null
-        seaBakedProgram?.release(); seaBakedProgram = null
         seaMesh = null
-        terrainDepth?.release(); terrainDepth = null
         farValid = false
         if (cloudTexture[0] != 0) GLES30.glDeleteTextures(1, cloudTexture, 0)
         cloudTexture[0] = 0

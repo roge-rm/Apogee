@@ -33,6 +33,8 @@ actual class Background actual constructor(name: String) {
     }
 
     actual fun execute(task: () -> Unit) = executor.execute(task)
+
+    actual fun executeSteps(step: () -> Boolean) = executor.execute { while (!step()) { /* on to the next */ } }
 }
 
 /** Lowers the calling thread just below normal on Android (THREAD_PRIORITY_LESS_FAVORABLE). Elsewhere, nothing. */

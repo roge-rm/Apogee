@@ -10,12 +10,7 @@ import com.rm.apogee.core.math.Vec3
  * Draws scatter, instanced: one mesh per kind, one instance buffer per block. GL thread only;
  * rebuilt in [GlRenderer.onSurfaceCreated] since its GL names die with the context.
  */
-class ScatterRenderer {
-
-    private val program = ShaderProgram(Shaders.SCATTER_VERTEX, Shaders.SCATTER_FRAGMENT, "scatter")
-
-    /** The same trees and rocks, swaying the same way, drawn as depth only into a shadow map. */
-    private val depthProgram = ShaderProgram(Shaders.SCATTER_VERTEX, Shaders.DEPTH_FRAGMENT, "scatter-depth")
+class ScatterRenderer(private val lit: () -> ShaderProgram, private val depth: () -> ShaderProgram) {
 
     /** Sets the lit program's shadow uniforms before a frame's draw. */
     var shadows: ((ShaderProgram) -> Unit)? = null
@@ -86,6 +81,7 @@ class ScatterRenderer {
     ) {
         if (list.isEmpty()) return
         frame++
+        val program = lit()
         program.use()
         program.setMat4("uViewProjection", viewProjection)
         program.setVec3("uSunDirection", sun.x.toFloat(), sun.y.toFloat(), sun.z.toFloat())
@@ -177,6 +173,7 @@ class ScatterRenderer {
         time: Double = world.time,
     ) {
         if (list.isEmpty()) return
+        val depthProgram = depth()
         depthProgram.use()
         depthProgram.setMat4("uViewProjection", viewProjection)
         depthProgram.setFloat("uTime", (time % 10_000.0).toFloat())
@@ -228,8 +225,6 @@ class ScatterRenderer {
     }
 
     fun release() {
-        program.release()
-        depthProgram.release()
         GLES30.glDeleteVertexArrays(ScatterDraw.KINDS, kindVao, 0)
         GLES30.glDeleteBuffers(ScatterDraw.KINDS, kindVbo, 0)
         GLES30.glDeleteBuffers(ScatterDraw.KINDS, kindIbo, 0)

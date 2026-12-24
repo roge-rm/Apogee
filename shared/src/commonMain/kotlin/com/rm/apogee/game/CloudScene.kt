@@ -246,14 +246,16 @@ class CloudScene(
         return kept
     }
 
-    private fun list(camera: Vec3, time: Double, inner: Double, reach: Double, withShadow: Boolean): List<Lobe> {
+    private suspend fun list(camera: Vec3, time: Double, inner: Double, reach: Double, withShadow: Boolean): List<Lobe> {
         shapes.clear()
         val stormReach = if (reach < this.reach) reach else stormReach
         val altitude = camera.length - body.radius
         listingWeather.clouds(camera.copy().normalizeInPlace(), reach, time, shapes, stormReach, stormDetail, hurricanes = altitude < HURRICANE_PUFFS_TOP)
         val list = ArrayList<Lobe>(shapes.size * 4)
         val curtains = ArrayList<Lobe>()
+        val slices = sliceQueue()
         for (shape in shapes) {
+            slices.pauseIfDue()
             val far = if (shape.type == CloudType.CUMULONIMBUS || shape.type == CloudType.DUST) stormReach else reach
             for ((index, lobe) in shape.lobes.withIndex()) {
                 val distance = lobe.centre.distanceTo(camera) - lobe.horizontal
@@ -308,7 +310,7 @@ class CloudScene(
         if (kotlin.math.abs(time - hurricanesAt) < HURRICANE_RELIST_SECONDS) return
         hurricanesAt = time
         hurricaneListing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 val live = ArrayList<com.rm.apogee.core.weather.LiveHurricane>()
                 hurricaneWeather.hurricanes(Vec3.unitY(), time, Double.MAX_VALUE, live)
@@ -344,7 +346,7 @@ class CloudScene(
      * The shadow cast again from the last listing with its storms moved on to [time], so a storm's
      * shadow glides rather than stepping each second.
      */
-    private fun recastShadow(time: Double) {
+    private suspend fun recastShadow(time: Double) {
         val since = time - shadowListedAt
         val moved = shadowShapes.map { shape ->
             if (shape.drift.lengthSq == 0.0) shape
@@ -357,16 +359,17 @@ class CloudScene(
         buildShadow(moved, shadowFrom, time)
     }
 
-    private fun buildShadow(shapes: List<com.rm.apogee.core.weather.CloudShape>, camera: Vec3, time: Double) {
+    private suspend fun buildShadow(shapes: List<com.rm.apogee.core.weather.CloudShape>, camera: Vec3, time: Double) {
         val up = camera.copy().normalizeInPlace()
         val sun = body.rotationAt(time).inverseRotate(sunAt(time), Vec3())
         val (light, strength) = if ((sun dot up) > 0.08) sun to 0.6f else sun.copy().mulInPlace(-1.0) to 0.35f
         val ground = kotlin.math.max(body.terrain?.elevation(up) ?: 0.0, 0.0)
         val fine = tier == QualityTier.HIGH
-        shadowGrid = com.rm.apogee.render.CloudShadowGrid.build(
-            shapes, up, body.radius, ground, light, strength,
-            size = if (fine) 192 else 128, extent = if (fine) 30_000.0 else 20_000.0, revision = ++shadowRevision,
-        )
+        val size = if (fine) 192 else 128
+        val extent = if (fine) 30_000.0 else 20_000.0
+        val slices = sliceQueue()
+        shadowGrid = if (slices == null) com.rm.apogee.render.CloudShadowGrid.build(shapes, up, body.radius, ground, light, strength, size, extent, ++shadowRevision)
+            else com.rm.apogee.render.CloudShadowGrid.buildInSlices(shapes, up, body.radius, ground, light, strength, size, extent, ++shadowRevision) { slices.pauseIfDue() }
     }
 
     /** A storm's rain seen from outside it: a grey curtain from its base to the ground, whiter where it hails. */
@@ -588,7 +591,7 @@ class CloudScene(
         if (!mapListing && time - mapListedAt > MAP_RELIST_SECONDS) {
             mapListedAt = time
             mapListing = true
-            scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            scope.launch(BUILDERS) {
                 try {
                     val storms = ArrayList<CloudShape>()
                     mapWeather.globalStorms(time, storms)

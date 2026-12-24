@@ -93,17 +93,29 @@ private fun toFixed(value: Double, decimals: Int): String = js("value.toFixed(de
 
 actual class Background actual constructor(name: String) {
     actual fun execute(task: () -> Unit) {
-        waiting.addLast(task)
+        waiting.addLast { task(); true }
+    }
+
+    actual fun executeSteps(step: () -> Boolean) {
+        waiting.addLast(step)
     }
 }
 
-private val waiting = ArrayDeque<() -> Unit>()
+/** Each returns whether it's done. The first stays first until it is. */
+private val waiting = ArrayDeque<() -> Boolean>()
 
 private fun now(): Double = js("performance.now()")
 
 actual fun runBackgroundWork(budgetMillis: Double) {
     val until = now() + budgetMillis
-    while (waiting.isNotEmpty() && now() < until) waiting.removeFirst().invoke()
+    while (waiting.isNotEmpty() && now() < until) {
+        var going = false
+        try {
+            going = !waiting.first().invoke()
+        } finally {
+            if (!going) waiting.removeFirst()
+        }
+    }
 }
 
 actual fun <K, V> lruMapOf(initialCapacity: Int, maxSize: Int): MutableMap<K, V> = LruMap(maxSize)

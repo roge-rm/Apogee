@@ -8,6 +8,10 @@ actual fun workerPool(name: String, threads: Int): kotlinx.coroutines.CoroutineD
         Thread(r, name).apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
     }.asCoroutineDispatcher()
 
+actual val BUILDERS: kotlinx.coroutines.CoroutineDispatcher get() = kotlinx.coroutines.Dispatchers.Default
+
+actual val GROUND_BUILDERS: kotlinx.coroutines.CoroutineDispatcher get() = kotlinx.coroutines.Dispatchers.Default
+
 actual fun serverThread(): kotlinx.coroutines.CoroutineDispatcher = displayThread("game-server")
 
 actual fun frameThread(): kotlinx.coroutines.CoroutineDispatcher = displayThread("frame-build")

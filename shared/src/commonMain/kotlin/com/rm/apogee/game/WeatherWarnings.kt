@@ -119,7 +119,7 @@ class WeatherWarnings(
         val run = scope
         if (run == null) { found = Found(find(from, time), forPlace); return }
         listing = true
-        run.launch(kotlinx.coroutines.Dispatchers.Default) {
+        run.launch(BUILDERS) {
             try {
                 val started = com.rm.apogee.platform.System.nanoTime()
                 val w = find(from, time)

@@ -11,9 +11,11 @@
       font-family: system-ui, sans-serif; touch-action: none; -webkit-user-select: none; user-select: none; }
     #world { position: fixed; inset: 0; width: 100%; height: 100%; display: none; }
     #screens { position: fixed; inset: 0; }
-    #loading, #nogl { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+    #loading, #nogl, #lost { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
       justify-content: center; gap: 12px; text-align: center; padding: 24px; }
-    #nogl { display: none; }
+    #nogl, #lost { display: none; }
+    #lost { background: rgba(11, 13, 26, 0.92); }
+    #lost button { font: inherit; padding: 10px 24px; border: 0; border-radius: 12px; background: #b39dff; color: #0b0d1a; cursor: pointer; }
     #loading img { width: 96px; height: 96px; border-radius: 22px; }
     #loading-bar { width: min(320px, 100%); height: 4px; border-radius: 2px; overflow: hidden; visibility: hidden; background: rgba(255, 255, 255, 0.12); }
     #loading-fill { width: 0; height: 100%; transition: width 0.2s; background: #b39dff; }
@@ -34,6 +36,7 @@
   </div>
   <div id="nogl"><div>Apogee needs WebGL 2, and this browser doesn't have it.</div>
     <div>Try a recent Chrome, Edge, Firefox or Safari.</div></div>
+  <div id="lost"><div>The browser stopped drawing Apogee.</div><button id="reload">Reload</button></div>
   <div id="toast"></div>
   <script>
     // How much of the download has come, while it comes: the app's WebAssembly

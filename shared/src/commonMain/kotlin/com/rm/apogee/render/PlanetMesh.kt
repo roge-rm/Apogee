@@ -41,7 +41,7 @@ object PlanetMesh {
         return level
     }
 
-    private fun buildSquares(field: Terrain, bodyRadius: Double, level: Int, blend: Boolean): Data {
+    private inline fun buildSquares(field: Terrain, bodyRadius: Double, level: Int, blend: Boolean, pause: () -> Unit): Data {
         val stride = TerrainChunk.STRIDE_FLOATS
         val n = 1 shl level
         val count = 6 * n * n
@@ -52,10 +52,12 @@ object PlanetMesh {
         var patch = 0; var i = 0
         val tones = if (blend) GroundTones(field) else null
         for (face in 0 until 6) for (row in 0 until n) for (column in 0 until n) {
+            pause()
             val chunk = TerrainChunk.geometry(field, ChunkKey(face, level, column, row))
             val from = chunk.vertices!!
             val first = patch * PATCH_VERTICES
             for (v in 0 until PATCH_VERTICES) {
+                if (blend && v % TerrainChunk.SIDE == 0) pause()
                 val s = v * stride
                 val o = (first + v) * stride
                 from.copyInto(vertices, o, s, s + stride)
@@ -90,7 +92,17 @@ object PlanetMesh {
      *     own cell, so detail smaller than a cell doesn't show as single-cell specks.
      */
     fun buildGlobe(field: Terrain?, bodyRadius: Double, rings: Int, world: String = "terra", blend: Boolean = false): Data {
-        if (field != null) return buildSquares(field, bodyRadius, levelFor(rings), blend)
+        if (field != null) return buildSquares(field, bodyRadius, levelFor(rings), blend) {}
+        return buildBands(rings, world) {}
+    }
+
+    /** The same globe as [buildGlobe], calling [pause] every few milliseconds of work or less. */
+    suspend fun buildGlobeInSlices(
+        field: Terrain?, bodyRadius: Double, rings: Int, world: String = "terra", blend: Boolean = false, pause: suspend () -> Unit,
+    ): Data = if (field != null) buildSquares(field, bodyRadius, levelFor(rings), blend) { pause() } else buildBands(rings, world) { pause() }
+
+    /** A globe with no ground, in rings of latitude. */
+    private inline fun buildBands(rings: Int, world: String, pause: () -> Unit): Data {
         val segments = rings * 2
         val stride = TerrainChunk.STRIDE_FLOATS
         val vertices = FloatArray((rings + 1) * (segments + 1) * stride)
@@ -100,6 +112,7 @@ object PlanetMesh {
         var v = 0
 
         for (ring in 0..rings) {
+            pause()
             val phi = PI * ring / rings
             val y = cos(phi)
             val ringRadius = sin(phi)

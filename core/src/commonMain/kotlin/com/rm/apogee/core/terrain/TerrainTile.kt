@@ -108,48 +108,65 @@ class TerrainTile(
         val e1 = Vec3(); val e2 = Vec3()
     }
 
-    companion object {
-        /** Cells along each side of a tile. */
-        const val CELLS = 64
-        const val STRIDE = CELLS + 1
-
     /**
-     * The target tile width, in metres. The real width is the nearest that tiles a face in a power
-     * of two.
+     * A tile being built a row at a time, so a browser can spread one over a few frames. The tile's
+     * the same however it's spread.
      */
-        const val TARGET_TILE_METRES = 128.0
+    class Making(
+        private val terrain: Terrain,
+        private val face: Int,
+        private val i: Int,
+        private val j: Int,
+        private val tilesPerFace: Int,
+    ) {
+        private val bordered = CELLS + 3
+        private val warpedS = DoubleArray(bordered)
+        private val warpedT = DoubleArray(bordered)
+        // Flat arrays, not a Vec3 per sample. Tiles are built on a background thread while the
+        // game runs, and per-sample garbage caused GC pauses that stalled the tick.
+        private val dx = DoubleArray(bordered * bordered)
+        private val dy = DoubleArray(bordered * bordered)
+        private val dz = DoubleArray(bordered * bordered)
+        private val heights = DoubleArray(bordered * bordered)
+        private val elevations = FloatArray(STRIDE * STRIDE)
+        private val materials = ByteArray(STRIDE * STRIDE)
+        private val direction = Vec3()
+        private var row = 0
 
-        /**
-         * Samples [terrain] into the tile at ([face], [i], [j]). It also samples a one-cell border,
-         * only so edge slopes match the neighbouring tile's and materials don't jump at seams.
-         */
-        fun build(terrain: Terrain, face: Int, i: Int, j: Int, tilesPerFace: Int): TerrainTile {
-            val bordered = CELLS + 3
-            val warpedS = DoubleArray(bordered)
-            val warpedT = DoubleArray(bordered)
+        init {
             for (k in 0 until bordered) {
                 val cell = (k - 1).toDouble()
                 warpedS[k] = CubeSphere.warp(-1.0 + 2.0 * (i + cell / CELLS) / tilesPerFace)
                 warpedT[k] = CubeSphere.warp(-1.0 + 2.0 * (j + cell / CELLS) / tilesPerFace)
             }
+        }
 
-            val radius = terrain.bodyRadius
-            // Flat arrays, not a Vec3 per sample. Tiles are built on a background thread while the
-            // game runs, and per-sample garbage caused GC pauses that stalled the tick.
-            val count = bordered * bordered
-            val dx = DoubleArray(count); val dy = DoubleArray(count); val dz = DoubleArray(count)
-            val heights = DoubleArray(count)
-            val direction = Vec3()
-            for (q in 0 until bordered) for (p in 0 until bordered) {
+        /** Works out the next row: every row's heights, then every row's materials. True once all are done. */
+        fun step(): Boolean {
+            if (row < bordered) heightRow(row) else if (row < bordered + STRIDE) materialRow(row - bordered)
+            row++
+            return row >= bordered + STRIDE
+        }
+
+        /** The tile, once [step] has returned true. */
+        fun tile(): TerrainTile = TerrainTile(
+            face, i, j, tilesPerFace, elevations, materials,
+            warpedS.copyOfRange(1, 1 + STRIDE), warpedT.copyOfRange(1, 1 + STRIDE),
+        )
+
+        private fun heightRow(q: Int) {
+            for (p in 0 until bordered) {
                 val index = q * bordered + p
                 CubeSphere.directionWarped(face, warpedS[p], warpedT[q], direction)
                 dx[index] = direction.x; dy[index] = direction.y; dz[index] = direction.z
                 heights[index] = terrain.elevation(direction)
             }
+        }
 
-            val elevations = FloatArray(STRIDE * STRIDE)
-            val materials = ByteArray(STRIDE * STRIDE)
-            for (q in 0 until STRIDE) for (p in 0 until STRIDE) {
+        private fun materialRow(q: Int) {
+            val radius = terrain.bodyRadius
+            val dx = dx; val dy = dy; val dz = dz; val heights = heights
+            for (p in 0 until STRIDE) {
                 val index = (q + 1) * bordered + (p + 1)
                 val r = index + 1; val l = index - 1
                 val u = index + bordered; val d = index - bordered
@@ -172,11 +189,28 @@ class TerrainTile(
                 elevations[q * STRIDE + p] = height.toFloat()
                 materials[q * STRIDE + p] = terrain.material(direction, height, slope).ordinal.toByte()
             }
+        }
+    }
 
-            return TerrainTile(
-                face, i, j, tilesPerFace, elevations, materials,
-                warpedS.copyOfRange(1, 1 + STRIDE), warpedT.copyOfRange(1, 1 + STRIDE),
-            )
+    companion object {
+        /** Cells along each side of a tile. */
+        const val CELLS = 64
+        const val STRIDE = CELLS + 1
+
+    /**
+     * The target tile width, in metres. The real width is the nearest that tiles a face in a power
+     * of two.
+     */
+        const val TARGET_TILE_METRES = 128.0
+
+        /**
+         * Samples [terrain] into the tile at ([face], [i], [j]). It also samples a one-cell border,
+         * only so edge slopes match the neighbouring tile's and materials don't jump at seams.
+         */
+        fun build(terrain: Terrain, face: Int, i: Int, j: Int, tilesPerFace: Int): TerrainTile {
+            val making = Making(terrain, face, i, j, tilesPerFace)
+            while (!making.step()) { /* on to the next row */ }
+            return making.tile()
         }
 
         /**

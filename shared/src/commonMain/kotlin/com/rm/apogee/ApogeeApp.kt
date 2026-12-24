@@ -937,7 +937,7 @@ class ApogeeApp(private val host: AppHost) {
         if (target !in quickMenus || careerMode) cancelQuickPreparation()
         if (target != AppScreen.PROGRAM) programAt = null
         appScreen = target
-        if (target == AppScreen.QUICK_LAUNCH || target == AppScreen.GRAND_TOUR) showPictureSurface() else hidePictureSurface()
+        if (target == AppScreen.QUICK_LAUNCH || target == AppScreen.RESUME_FLIGHT || target == AppScreen.GRAND_TOUR) showPictureSurface() else hidePictureSurface()
         if (target == AppScreen.RESUME_FLIGHT) refreshResumeCraft()
         if (target == AppScreen.CREW) refreshCrew()
         if (target == AppScreen.PLAY || target == AppScreen.PROGRAM) refreshProgram()
@@ -2492,6 +2492,7 @@ class ApogeeApp(private val host: AppHost) {
             perfLogging = host.debugSwitch("debug-perf")
             glRenderer.debugCpuTiming = perfLogging
             glRenderer.timePasses = host.debugSwitch("debug-perf-passes")
+            glRenderer.debugFreeRun = host.debugSwitch("debug-free-run")
             current.timeBuild = host.debugSwitch("debug-perf-build")
             com.rm.apogee.audio.AudioEngine.logging = host.debugSwitch("debug-sound")
         }
@@ -2516,12 +2517,28 @@ class ApogeeApp(private val host: AppHost) {
                     perfSea / perfSamples, current.cloudListMillis, current.tsunamiFieldMillis, current.warningMillis, if (current.debugHideSea) "off" else "on", glRenderer.qualityTier, renderScale, current.effectParticles, current.drawnParticles,
                 ),
             )
+            glRenderer.frameTimes.take()?.let { Log.i("ApogeePerf", "frames $it") }
+            current.takeChunkReport()?.let { Log.i("ApogeePerf", "chunks $it") }
             glRenderer.takePassReport()?.let { Log.i("ApogeePerf", "passes $it") }
             current.takeBuildReport()?.let { Log.i("ApogeePerf", "build $it") }
             allocReport(seconds)?.let { Log.i("ApogeePerf", it) }
             glRenderer.takePassAllocReport()?.let { Log.i("ApogeePerf", "pass-alloc $it") }
             perfSince = now; perfFrames = glRenderer.framesDrawn.get(); perfBuild = 0.0; perfSea = 0.0; perfSamples = 0
         }
+    }
+
+    /** [debugPerformance] for the builder, which only has frames to time. */
+    private fun debugBuilder(glRenderer: com.rm.apogee.render.GlRenderer) {
+        val now = System.nanoTime()
+        if (now - perfLookedNanos > 1_000_000_000L) {
+            perfLookedNanos = now
+            perfLogging = host.debugSwitch("debug-perf")
+            glRenderer.debugCpuTiming = perfLogging
+            glRenderer.debugFreeRun = host.debugSwitch("debug-free-run")
+        }
+        if (!perfLogging || now - perfSince < 5_000_000_000L) return
+        perfSince = now
+        glRenderer.frameTimes.take()?.let { Log.i("ApogeePerf", "builder scale %.2f frames %s".format(renderScale, it)) }
     }
 
     private var allocThreads: Map<String, Long> = emptyMap()
@@ -2651,6 +2668,7 @@ class ApogeeApp(private val host: AppHost) {
                 hudState.frameTimeMillis = glRenderer.lastFrameTimeNanos.get() / 1_000_000f
 
                 controlsTick(System.nanoTime())
+                if (session == null) debugBuilder(glRenderer)
                 session?.let { current ->
                     val quality = settings.qualityOverride ?: detectedTier
                     if (quality != null) {
@@ -2850,6 +2868,22 @@ class ApogeeApp(private val host: AppHost) {
         // On a phone, full screen everywhere, menus too. The system bars come back with a swipe.
         if (host.fullscreenMenus || appScreen.needsWorldSurface) host.fullscreen(true)
     }
+
+    /** A browser took its graphics away: the world's saved, then stopped until [graphicsBack]. */
+    fun graphicsLost() {
+        hidden()
+        pause()
+        session?.let { running -> scope.launch { running.holdWarp() } }
+    }
+
+    /** They're back, and the world goes on in real time, out of sight if the page still is. */
+    fun graphicsBack(inSight: Boolean) {
+        if (inSight) resume()
+        session?.let { running -> scope.launch { running.releaseWarp() } }
+    }
+
+    /** Whether a flight's loading screen is up, waiting for its first ground. */
+    val waitingForGround: Boolean get() = session?.surfaceReady == false
 
     fun destroy() {
         stopHostingInBackground()

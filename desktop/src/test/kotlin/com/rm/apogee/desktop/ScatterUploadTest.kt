@@ -70,16 +70,16 @@ class ScatterUploadTest {
 
     @Test fun `rocks come back with a new context`() {
         val list = listOf(block(1L))
-        val old = ScatterRenderer()
+        val old = scatterRenderer()
         val before = old.pixels(list)
         assertTrue("drew $before", before > 20)
         old.release()
-        val new = ScatterRenderer()
+        val new = scatterRenderer()
         try { assertEquals(before, new.pixels(list)) } finally { new.release() }
     }
 
     @Test fun `rocks come back after the renderer dropped them`() {
-        val renderer = ScatterRenderer()
+        val renderer = scatterRenderer()
         try {
             val start = listOf(block(1L))
             val before = renderer.pixels(start)
@@ -92,10 +92,15 @@ class ScatterUploadTest {
 
     /** Another world or tier can have a block of the same key and revision. */
     @Test fun `a block built again is uploaded again`() {
-        val renderer = ScatterRenderer()
+        val renderer = scatterRenderer()
         try {
             assertEquals(0, renderer.pixels(listOf(block(1L, count = 0))))
             assertTrue(renderer.pixels(listOf(block(1L))) > 20)
         } finally { renderer.release() }
+    }
+
+    private fun scatterRenderer(): ScatterRenderer {
+        val lit = ShaderProgram(Shaders.SCATTER_VERTEX, Shaders.SCATTER_FRAGMENT, "scatter")
+        return ScatterRenderer({ lit }, { lit })
     }
 }

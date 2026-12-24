@@ -8,7 +8,6 @@ import com.rm.apogee.core.orbit.Trajectory
 import com.rm.apogee.core.world.Burns
 import com.rm.apogee.core.world.PlannedBurn
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.rm.apogee.platform.System
@@ -70,7 +69,7 @@ class PathPlanner(private val system: SolarSystem) {
     fun ask(scope: CoroutineScope, ask: Ask, now: Long = System.nanoTime()) {
         if (job?.isActive == true || now - askedNanos < REFRESH_NANOS) return
         askedNanos = now
-        job = scope.launch(Dispatchers.Default) {
+        job = scope.launch(BUILDERS) {
             plan = runCatching { work(ask) }.getOrNull() ?: plan
         }
     }

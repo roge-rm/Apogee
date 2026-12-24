@@ -31,6 +31,8 @@ class ShadersTest {
             Triple(Shaders.SKY_VERTEX, Shaders.ROOM_FRAGMENT, "room"),
             Triple(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT, "terrain"),
             Triple(Shaders.TERRAIN_VERTEX_CALM, Shaders.TERRAIN_FRAGMENT_CALM, "terrain-calm"),
+            Triple(Shaders.TERRAIN_VERTEX_CALM, Shaders.TERRAIN_FRAGMENT_WHOLE, "terrain-whole"),
+            Triple(Shaders.TERRAIN_VERTEX_CALM, Shaders.TERRAIN_FRAGMENT_PLAIN, "terrain-plain"),
             Triple(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT_LOW, "terrain-low"),
             Triple(Shaders.TERRAIN_VERTEX, Shaders.DEPTH_FRAGMENT, "terrain-depth"),
         )

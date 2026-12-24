@@ -25,7 +25,12 @@ class GlSurfaceRenderer(val renderer: GlRenderer) : GLSurfaceView.Renderer {
         renderer.onSurfaceCreated()
     }
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) = renderer.onSurfaceChanged(width, height)
+    private var freeRun = false
     override fun onDrawFrame(gl: GL10?) {
+        if (freeRun != renderer.debugFreeRun) {
+            freeRun = renderer.debugFreeRun
+            android.opengl.EGL14.eglSwapInterval(android.opengl.EGL14.eglGetCurrentDisplay(), if (freeRun) 0 else 1)
+        }
         if (!renderer.debugCpuTiming) { renderer.onDrawFrame(); since = 0L; return }
         val start = System.nanoTime()
         val startCpu = android.os.Debug.threadCpuTimeNanos()

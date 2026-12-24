@@ -203,7 +203,7 @@ class AshScene(
         }
         val from = camera.copy()
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 if (nearDue) {
                     plumes = listPlumes(from, time)

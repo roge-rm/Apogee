@@ -54,8 +54,25 @@ class PartThumbnails(private val store: PictureStore) {
         }
     }
 
-    /** The next picture to draw, for the GL thread. Null when they're all done. */
-    fun next(): Job? = large.poll() ?: pending.poll()
+    /** Whether any are waiting to be drawn. */
+    val waiting: Boolean get() = !large.isEmpty() || !pending.isEmpty()
+
+    /**
+     * Has up to [most] waiting pictures drawn by [draw], which gives back the pixels. One caught
+     * by the context going, seen by [lost], waits again. GL thread.
+     */
+    fun drawWaiting(most: Int, lost: () -> Boolean, draw: (Job) -> IntArray) {
+        repeat(most) {
+            val job = large.poll() ?: pending.poll() ?: return
+            // A shader that has to compile fails outright without a context.
+            val drawn = runCatching { draw(job) }
+            if (lost()) {
+                (if (job.size == LARGE) large else pending).add(job)
+                return
+            }
+            done(job.key, drawn.getOrThrow(), job.size)
+        }
+    }
 
     /** A picture was drawn, so show it and keep it. Called on the GL thread. */
     fun done(key: String, argb: IntArray, size: Int = SIZE) {

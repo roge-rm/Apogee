@@ -14,7 +14,6 @@ import com.rm.apogee.render.TerrainSource
 import com.rm.apogee.render.TsunamiFlood
 import com.rm.apogee.render.GridMorph
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -41,6 +40,7 @@ class TerrainBuilder(
     private val quality: QualityTier,
 ) {
     private var globeBody: CelestialBody? = null
+    private var globeJob: Job? = null
     private var workers: List<Job> = emptyList()
 
     /**
@@ -143,7 +143,7 @@ class TerrainBuilder(
     private val stuckSince = HashMap<ChunkKey, Long>()
     private val stuckSeen = HashSet<ChunkKey>()
 
-    /** Set by [stop]. A worker still finishing a chunk throws it away instead of publishing it. */
+    /** Set by [stop]. A chunk or globe still being finished is thrown away instead of published. */
     @Volatile private var stopped = false
     private var lostThisSelection = 0
 
@@ -182,17 +182,23 @@ class TerrainBuilder(
     private val requests = ArrayList<Pair<Double, ChunkKey>>()
 
     /**
-     * Builds the whole body, once per body. Safe to call every frame.
+     * Builds the whole body, once per body, dropping the last one if it isn't done. Safe to call
+     * every frame.
      *
      * Revisions are numbered process-wide: the renderer outlives a flight, and a new flight's first
      * globe mustn't reuse the last one's number, or a launch to Luna would keep drawing Terra.
      */
-    fun requestGlobe(body: CelestialBody, scope: CoroutineScope) {
-        if (globeBody === body) return
+    fun requestGlobe(body: CelestialBody, scope: CoroutineScope): Unit = synchronized(lock) {
+        if (stopped || globeBody === body) return@synchronized
         globeBody = body
+        globeJob?.cancel()
         val revision = nextGlobeRevision.incrementAndGet()
-        scope.launch(Dispatchers.Default) {
-            source.publishGlobe(revision, PlanetMesh.buildGlobe(body.terrain, body.radius, globeRings, body.id), body.radius)
+        source.askGlobe(revision)
+        globeJob = scope.launch(BUILDERS) {
+            val slices = sliceQueue()
+            val globe = if (slices == null) PlanetMesh.buildGlobe(body.terrain, body.radius, globeRings, body.id)
+                else PlanetMesh.buildGlobeInSlices(body.terrain, body.radius, globeRings, body.id) { slices.pauseIfDue() }
+            synchronized(lock) { if (!stopped) source.publishGlobe(revision, globe, body.radius) }
         }
     }
 
@@ -214,8 +220,9 @@ class TerrainBuilder(
             return
         }
         if (terrain !== field) {
+            // The last world's chunks stay in [built], which the source still has, until the GPU's
+            // budget lets them go.
             synchronized(lock) { terrain = field }
-            built.clear()
             centres.clear()
         }
         // A frame still being built as the game ends can get here after [stop].
@@ -493,8 +500,11 @@ class TerrainBuilder(
         }.also { if (centres.size > MAX_CENTRES) centres.clear() }
 
     private fun startWorkers(scope: CoroutineScope) {
-        workers = List(WORKERS) {
-            scope.launch(Dispatchers.Default) {
+        workers = List(WORKERS) { n ->
+            scope.launch(GROUND_BUILDERS) {
+                val slices = sliceQueue()
+                // On one thread two would only work out the same parents twice.
+                if (slices != null && n > 0) return@launch
                 while (isActive) {
                     val next = synchronized(lock) {
                         val field = terrain
@@ -513,8 +523,11 @@ class TerrainBuilder(
                     val (key, field) = next
                     try {
                         val started = System.nanoTime()
-                        val data = TerrainChunk.build(field, key)
-                        recordBuild(System.nanoTime() - started)
+                        val data = if (slices == null) TerrainChunk.build(field, key, recentGround)
+                            else TerrainChunk.buildInSlices(field, key, recentGround) { slices.pauseIfDue() }
+                        val took = System.nanoTime() - started
+                        recordBuild(took)
+                        (if (key.level == fullLevel(field)) finestTimes else otherTimes).add(took)
                         // Stopped mid-build (replaced by a builder of another quality). Publishing
                         // now would leave the source holding a chunk the new builder never gets,
                         // and it'd wait on it.
@@ -524,12 +537,15 @@ class TerrainBuilder(
                     } finally {
                         synchronized(lock) { inFlight -= key }
                     }
-                    // One chunk at a time, yielding between them, for a browser's one thread.
-                    kotlinx.coroutines.yield()
+                    if (slices == null) kotlinx.coroutines.yield() else slices.pauseIfDue()
                 }
             }
         }
     }
+
+    /** Debug: how long the finest chunks and the rest took to build. */
+    val finestTimes = com.rm.apogee.render.TimeSpread()
+    val otherTimes = com.rm.apogee.render.TimeSpread()
 
     private val buildCount = com.rm.apogee.platform.AtomicLong()
     private val buildNanos = com.rm.apogee.platform.AtomicLong()
@@ -542,6 +558,8 @@ class TerrainBuilder(
             Log.i("ApogeeTerrain", "chunks built %d, mean %.1f ms".format(count, total / 1e6 / count))
         }
     }
+
+    private val recentGround = com.rm.apogee.render.RecentGround()
 
     private val justBuilt = com.rm.apogee.core.ConcurrentQueue<ChunkData>()
 
@@ -562,6 +580,8 @@ class TerrainBuilder(
             stopped = true
             workers.forEach { it.cancel() }
             workers = emptyList()
+            globeJob?.cancel()
+            globeJob = null
             wanted = emptyList()
             inFlight.clear()
         }

@@ -77,7 +77,7 @@ class TsunamiScene(
         val at = camera.copy()
         val high = camera.length - body.radius > MOST_ABOVE
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 if (nearDue) {
                     if (high || debugSkipField) { field = null; roar = null; spray = null; lastFieldMillis = 0.0 } else near(at, time)

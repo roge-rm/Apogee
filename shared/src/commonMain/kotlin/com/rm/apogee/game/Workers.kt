@@ -7,9 +7,18 @@ import com.rm.apogee.net.Transport
 
 /**
  * A pool of [threads] named [name] for background building, just below normal priority. In a
- * browser there's one thread, so it's the page's own event loop.
+ * browser there's one thread, so it's [BUILDERS].
  */
 expect fun workerPool(name: String, threads: Int): CoroutineDispatcher
+
+/**
+ * The shared pool, for building that isn't the ground. In a browser it's done in slices, a few
+ * milliseconds a frame (see [SliceQueue]).
+ */
+expect val BUILDERS: CoroutineDispatcher
+
+/** The same for the ground, which goes first in a browser. */
+expect val GROUND_BUILDERS: CoroutineDispatcher
 
 /**
  * The thread a hosted game's server ticks on. It's its own, ahead of the drawing helpers, so a tick

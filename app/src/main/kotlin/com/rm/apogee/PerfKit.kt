@@ -57,6 +57,16 @@ object PerfKit {
                 it.delete()
             }
         }
+        context.getExternalFilesDir(null)?.let { external ->
+            File(external, "perf-resolution").takeIf { it.exists() }?.let {
+                prefs.edit().putString("resolution", it.readText().trim()).apply()
+                it.delete()
+            }
+            File(external, "perf-chunks").takeIf { it.exists() }?.let {
+                it.delete()
+                Thread({ timeChunks() }, "perf-chunks").start()
+            }
+        }
         File(context.filesDir, "debug-perf").writeText("1")
         File(context.filesDir, "debug-perf-build").writeText("1")
         Thread({ copyLog(context) }, "perf-log").apply { isDaemon = true }.start()
@@ -67,7 +77,7 @@ object PerfKit {
         // making the production app debuggable or restarting a warmed-up scene.
         Thread({
             val external = context.getExternalFilesDir(null) ?: return@Thread
-            val switches = listOf("debug-no-static-scenery", "debug-no-craft-culling", "debug-no-cloud-culling", "debug-legacy-instancing", "debug-perf-passes", "debug-no-sea", "debug-no-event-items", "debug-no-cloud-items", "debug-no-ash-veil", "debug-no-far-flood", "debug-no-tsunami-field", "debug-legacy-tsunami-terrain", "debug-no-solid-smoke", "debug-freeze-tsunami-field", "debug-no-tsunami-terrain", "debug-legacy-terrain-culling")
+            val switches = listOf("debug-no-static-scenery", "debug-no-craft-culling", "debug-no-cloud-culling", "debug-legacy-instancing", "debug-perf-passes", "debug-no-sea", "debug-no-event-items", "debug-no-cloud-items", "debug-no-ash-veil", "debug-no-far-flood", "debug-no-tsunami-field", "debug-legacy-tsunami-terrain", "debug-no-solid-smoke", "debug-freeze-tsunami-field", "debug-no-tsunami-terrain", "debug-legacy-terrain-culling", "debug-free-run")
             val profile = File(external, "debug-cpu-profile")
             var profiling = false
             var profileUntil = 0L
@@ -113,6 +123,33 @@ object PerfKit {
                 Thread.sleep(1_000)
             }
         }, "perf-switches").apply { isDaemon = true }.start()
+    }
+
+    /** Times building the same chunks on a few worlds, one at a time, for comparing builds. */
+    private fun timeChunks() {
+        Thread.sleep(8_000)
+        val system = com.rm.apogee.core.orbit.SolarSystem.defaultSystem()
+        for (world in listOf("rubra", "luna", "terra", "rubra", "luna", "terra")) {
+            val terrain = system.body(world).terrain ?: continue
+            val finest = com.rm.apogee.render.TerrainChunk.finestLevel(terrain.tiles.tilesPerFace)
+            for (level in listOf(finest, finest - 4)) {
+                val n = 1 shl level
+                val keys = (0 until 60).map { k ->
+                    // Ten places, six chunks side by side at each.
+                    val place = k / 6
+                    com.rm.apogee.render.ChunkKey(place % 6, level, (n * (0.13 + 0.081 * place)).toInt() + k % 3, (n * (0.87 - 0.073 * place)).toInt() + k % 6 / 3)
+                }
+                val each = ArrayList<Double>()
+                repeat(5) {
+                    val recent = com.rm.apogee.render.RecentGround()
+                    val started = System.nanoTime()
+                    for (key in keys) com.rm.apogee.render.TerrainChunk.build(terrain, key, recent)
+                    each += (System.nanoTime() - started) / 1e6 / keys.size
+                }
+                android.util.Log.i("ApogeePerf", "chunk-build $world level $level " + each.joinToString(" ") { "%.2f".format(it) } + " ms")
+            }
+        }
+        android.util.Log.i("ApogeePerf", "chunk-build done")
     }
 
     /** Per thread: ART's last 32-bit reading and the running total it's unwrapped into. */

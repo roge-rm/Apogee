@@ -113,7 +113,7 @@ class TornadoScene(
         val from = camera.copy().normalizeInPlace()
         val far = camera.length - body.radius
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 if (nearDue) near = list(from, time, if (far > MOST_ABOVE) 0.0 else reach)
                 if (allDue) all = ArrayList<LiveTornado>().also { weather.tornadoes(Vec3.unitY(), time, Double.MAX_VALUE, it) }

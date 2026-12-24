@@ -44,11 +44,14 @@ class SeaScene(
     val config: WeatherConfig?,
     private val tier: QualityTier,
     private val scope: kotlinx.coroutines.CoroutineScope,
+    /** What builds run on. */
+    private val pool: kotlinx.coroutines.CoroutineDispatcher = BUILD,
 ) {
-    /**
-     * For building off the frame thread: one per worker, since a sea's caches aren't thread safe.
-     */
-    private val builders = Array(WORKERS) { Builder(Sea(body, moon, config?.let { Weather(body, it) }, config?.seed ?: 0)) }
+    /** In a browser, what builds are done in slices by. */
+    private val slices = (pool as? SliceQueue.Lane)?.queue
+
+    /** Time spent building, in ns, for [outerBudgetNanos]. */
+    private fun workNanos(): Long = slices?.workNanos ?: System.nanoTime()
 
     /** For the frame thread: the tide under the camera, and whether it's under the water. */
     private val frameSea = Sea(body, moon, config?.let { Weather(body, it) }, config?.seed ?: 0)
@@ -102,6 +105,11 @@ class SeaScene(
         while (cells / 2 * finest * (1 shl k) < reach * REACH_MARGIN) k++
         k + 1
     }
+
+    /**
+     * For building off the frame thread: one per worker, since a sea's caches aren't thread safe.
+     */
+    private val builders = Array(WORKERS) { Builder(Sea(body, moon, config?.let { Weather(body, it) }, config?.seed ?: 0)) }
 
     /** Grid [level]'s spacing, in metres, near the middle of a cube face. */
     private fun spacing(level: Int): Double = finest * (1 shl level)
@@ -172,8 +180,10 @@ class SeaScene(
         // far on that every prepared point would be stale, making it slow in turn.
         val rate = warp.coerceAtLeast(1.0)
         val gap = if (behind) BEHIND_BUILD_NANOS else MIN_BUILD_NANOS
-        val ahead = time + kotlin.math.min((lastBuildMillis / 1_000.0 + gap / 2e9) * rate, MAX_AHEAD * rate)
-        scope.launch(BUILD) {
+        // In slices a build can take longer than the gap, and then the next lands that much later.
+        val apart = if (slices != null) kotlin.math.max(gap / 1e9, lastBuildMillis / 1_000.0) else gap / 1e9
+        val ahead = time + kotlin.math.min((lastBuildMillis / 1_000.0 + apart / 2.0) * rate, MAX_AHEAD * rate)
+        scope.launch(pool) {
             val started = System.nanoTime()
             try {
                 val next = kotlinx.coroutines.coroutineScope { build(this, at, ahead) }
@@ -210,6 +220,25 @@ class SeaScene(
         val direction = Vec3()
         val morphTarget = FloatArray(SeaSurface.STRIDE)
 
+        /** [CubeSphere.warp] of each grid's lattice lines, kept by line, as a grid's points share them. */
+        private val warps = Array(levels) { DoubleArray(WARPS) }
+        private val warpLines = Array(levels) { IntArray(WARPS) { Int.MIN_VALUE } }
+
+        private fun warp(level: Int, line: Int, step: Double): Double {
+            val slot = line and (WARPS - 1)
+            if (warpLines[level][slot] != line) {
+                warps[level][slot] = CubeSphere.warp(line * step)
+                warpLines[level][slot] = line
+            }
+            return warps[level][slot]
+        }
+
+        /** As [SeaScene.point], for grid [level]'s own lines. */
+        private fun point(level: Int, gi: Int, gj: Int, step: Double, out: Vec3): Vec3 =
+            out.setTo(faceAxis).addScaledInPlace(faceU, warp(level, gi, step)).addScaledInPlace(faceV, warp(level, gj, step))
+                .normalizeInPlace()
+
+
         /**
          * Lattice point ([gi], [gj]) of grid [level] into vertex [index] of [out]. Past [deadline]
          * (ns), a point that isn't [near] isn't prepared any more: it keeps its last preparation,
@@ -221,7 +250,7 @@ class SeaScene(
         ) {
             val spacing = spacing(level)
             val h = step(level)
-            point(gi, gj, h, direction)
+            point(level, gi, gj, h, direction)
             val slot = Math.floorMod(gi, table) * table + Math.floorMod(gj, table)
             val cache = prepared[level]
             val p = cache[slot] ?: Sea.Prepared().also { cache[slot] = it }
@@ -231,7 +260,7 @@ class SeaScene(
             // Staggered, so the refreshes don't all fall in one build.
             val stale = REPREPARE_SECONDS * (1.0 + 0.5 * ((slot * 0x9E3779B1L).toInt() ushr 24) / 255.0)
             if (!mine || age !in 0.0..stale) {
-                if (near || System.nanoTime() < deadline) {
+                if (near || workNanos() < deadline) {
                     sea.prepare(direction, time, spacing, p)
                     preparedI[level][slot] = gi; preparedJ[level][slot] = gj
                     times[slot] = time
@@ -253,7 +282,7 @@ class SeaScene(
          */
         fun refinedVertex(out: FloatArray, index: Int, origin: Vec3, level: Int, gi: Int, gj: Int, time: Double) {
             val spacing = spacing(level)
-            point(gi, gj, step(level), direction)
+            point(level, gi, gj, step(level), direction)
             val key = (level.toLong() shl 58) xor ((gi.toLong() and 0x1FFFFFFFL) shl 29) xor (gj.toLong() and 0x1FFFFFFFL)
             var kept: Stamped? = null
             val retide = retiding && direction.distanceTo(filterUp) * body.radius < NEAR_REACH
@@ -572,18 +601,20 @@ class SeaScene(
         // Somewhere new (the first build, or flying fast over fresh sea) the outer sea state takes
         // seconds while terrain builds too. Near the camera it's always worked out; further off
         // only within a budget, with later builds filling in and flat water meanwhile.
-        val deadline = System.nanoTime() + outerBudgetNanos
+        val deadline = workNanos() + outerBudgetNanos
         // Rows are dealt out in turn, so each worker gets near and far alike.
         // Row r is grid first + r / side, row r % side.
         val rows = (levels - layout.first) * side
         val jobs = builders.mapIndexed { w, builder ->
-            scope.async(BUILD) {
+            scope.async(pool) {
                 var r = w
                 while (r < rows) {
                     val level = layout.first + r / side; val j = r % side
                     val si = layout.startI(level); val sj = layout.startJ(level)
                     val h = spacing(level)
                     for (i in 0..cells) {
+                        // Looking at the clock costs as much as part of a point.
+                        if (i and 3 == 0) slices.pauseIfDue()
                         if (!layout.used(level, i, j) || layout.edge(level, i, j)) continue
                         // Roughly how far from the camera, for what has to be worked out now.
                         val di = (si + i - layout.middleI[layout.first]) * h
@@ -602,6 +633,7 @@ class SeaScene(
         for (level in levels - 2 downTo layout.first) {
             val si = layout.startI(level); val sj = layout.startJ(level)
             val ci = layout.startI(level + 1); val cj = layout.startJ(level + 1)
+            slices.pauseIfDue()
             for (j in 0..cells) for (i in 0..cells) {
                 if (!layout.used(level, i, j)) continue
                 val gi = si + i; val gj = sj + j
@@ -619,6 +651,7 @@ class SeaScene(
                 }
             }
         }
+        slices.pauseIfDue()
         val coast = coast(scope, layout, vertices, depths, origin, time)
         lastCoastCount = coast
         if (coast == 0) return gridSurface(layout, vertices, time, giveBack)
@@ -656,9 +689,10 @@ class SeaScene(
         val set = coastSet.also { it.fill(false) }
         for (k in 0 until count) set[found[k]] = true
         val jobs = builders.mapIndexed { w, builder ->
-            scope.async(BUILD) {
+            scope.async(pool) {
                 var k = w
                 while (k < count) {
+                    slices.pauseIfDue()
                     val cell = found[k]
                     val level = cellLevel(cell); val i = cellI(cell); val j = cellJ(cell)
                     val sub = level - SUB_SHIFT
@@ -916,6 +950,9 @@ class SeaScene(
          * the inner edge of each grid and twice it at the outer edge, the same on both sides of one.
          */
         const val FILTER_SHARE = 4.0
+
+        /** Lattice lines whose warps are kept for each grid: more than a grid's across and up. A power of two. */
+        const val WARPS = 256
 
         /** Workers sharing a build. */
         const val WORKERS = 2

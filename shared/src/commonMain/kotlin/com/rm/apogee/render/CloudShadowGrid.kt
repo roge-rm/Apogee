@@ -74,6 +74,17 @@ class CloudShadowGrid(
         fun build(
             shapes: List<CloudShape>, upAt: Vec3, radius: Double, ground: Double,
             light: Vec3, strength: Float, size: Int, extent: Double, revision: Int,
+        ): CloudShadowGrid? = cast(shapes, upAt, radius, ground, light, strength, size, extent, revision) {}
+
+        /** The same grid as [build], calling [pause] between pieces of about a millisecond or less. */
+        suspend fun buildInSlices(
+            shapes: List<CloudShape>, upAt: Vec3, radius: Double, ground: Double,
+            light: Vec3, strength: Float, size: Int, extent: Double, revision: Int, pause: suspend () -> Unit,
+        ): CloudShadowGrid? = cast(shapes, upAt, radius, ground, light, strength, size, extent, revision) { pause() }
+
+        private inline fun cast(
+            shapes: List<CloudShape>, upAt: Vec3, radius: Double, ground: Double,
+            light: Vec3, strength: Float, size: Int, extent: Double, revision: Int, pause: () -> Unit,
         ): CloudShadowGrid? {
             val up = upAt.copy().normalizeInPlace()
             if ((light dot up) < 0.08) return null
@@ -90,6 +101,7 @@ class CloudShadowGrid(
             val lUp = light dot up
             val d = Vec3()
             for (shape in shapes) {
+                pause()
                 val opacity = OPACITY[shape.type.ordinal] * shape.amount.coerceIn(0.3, 1.0)
                 for (lobe in shape.lobes) {
                     d.setTo(lobe.centre).subInPlace(origin)
@@ -119,15 +131,19 @@ class CloudShadowGrid(
             }
             // A light blur: shadow edges are soft and the cells coarse.
             val soft = FloatArray(size * size)
-            for (j in 0 until size) for (i in 0 until size) {
-                var sum = 0f; var n = 0
-                for (dj in -1..1) for (di in -1..1) {
-                    val ii = i + di; val jj = j + dj
-                    if (ii < 0 || jj < 0 || ii >= size || jj >= size) continue
-                    sum += cover[jj * size + ii]; n++
+            for (j in 0 until size) {
+                if (j % 8 == 0) pause()
+                for (i in 0 until size) {
+                    var sum = 0f; var n = 0
+                    for (dj in -1..1) for (di in -1..1) {
+                        val ii = i + di; val jj = j + dj
+                        if (ii < 0 || jj < 0 || ii >= size || jj >= size) continue
+                        sum += cover[jj * size + ii]; n++
+                    }
+                    soft[j * size + i] = 1f - sum / n
                 }
-                soft[j * size + i] = 1f - sum / n
             }
+            pause()
             for (k in 0 until size * size) {
                 grid.data[k * 2] = (soft[k].coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
                 val b = if (base[k] == Float.MAX_VALUE) HEIGHT_SCALE.toFloat() else base[k].coerceIn(0f, HEIGHT_SCALE.toFloat())

@@ -210,7 +210,7 @@ class DustScene(
         if (allDue) { allAt = time; allNanos = now; allWanted = false }
         val from = camera.copy()
         listing = true
-        scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+        scope.launch(BUILDERS) {
             try {
                 if (nearDue) {
                     walls = if (haboobs) listWalls(from, time) else emptyList()

@@ -11,7 +11,6 @@ import com.rm.apogee.render.QualityTier
 import com.rm.apogee.render.ScatterDraw
 import com.rm.apogee.render.ScatterSource
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -89,7 +88,7 @@ class ScatterStreamer(
         // A frame still being built as the game ends can get here after [stop].
         synchronized(lock) {
             if (stopped) return
-            if (worker == null) worker = scope.launch(Dispatchers.Default) { work() }
+            if (worker == null) worker = scope.launch(BUILDERS) { work() }
         }
 
         val coords = Vec3()
@@ -130,6 +129,7 @@ class ScatterStreamer(
     }
 
     private suspend fun work() {
+        val slices = sliceQueue()
         while (true) {
             val next = synchronized(lock) {
                 wanted.firstOrNull { it.key !in building }?.also { wanted.remove(it); building += it.key }
@@ -152,8 +152,7 @@ class ScatterStreamer(
             } finally {
                 synchronized(lock) { building -= next.key }
             }
-            // One block at a time, yielding between them, for a browser's one thread.
-            kotlinx.coroutines.yield()
+            if (slices == null) kotlinx.coroutines.yield() else slices.pauseIfDue()
         }
     }
 

@@ -976,6 +976,12 @@ object Shaders {
     val TERRAIN_VERTEX_TEXTURE by lazy { withDefine(TERRAIN_VERTEX, "TEXTURE_TSUNAMI") }
     val TERRAIN_FRAGMENT_CALM by lazy { withDefine(TERRAIN_FRAGMENT, "NO_TSUNAMI") }
 
+    /** [TERRAIN_FRAGMENT_CALM] for ground drawn whole. Without a discard, hidden ground isn't shaded. */
+    val TERRAIN_FRAGMENT_WHOLE by lazy { withDefine(TERRAIN_FRAGMENT_CALM, "WHOLE") }
+
+    /** [TERRAIN_FRAGMENT_WHOLE] for chunks with no [CoarseCoast], in them or their parents. */
+    val TERRAIN_FRAGMENT_PLAIN by lazy { withDefine(TERRAIN_FRAGMENT_WHOLE, "NO_COAST") }
+
     /** [TERRAIN_FRAGMENT] for the LOW tier: a tsunami's foam lines sized by depth, not derivatives. */
     val TERRAIN_FRAGMENT_LOW by lazy { withDefine(TERRAIN_FRAGMENT, "CHEAP_SLOWNESS") }
 
@@ -1217,7 +1223,9 @@ object Shaders {
 
         void main() {
             vec3 viewDir = normalize(-vPosition);
+            #ifndef WHOLE
             if (vDistance < uDiscardNearer) discard;
+            #endif
             #ifndef NO_TSUNAMI
             // Out of any branch, so the derivatives are good.
             float tsunamiBlur = fwidth(vTsunami.x);
@@ -1249,13 +1257,16 @@ object Shaders {
             vec3 bedColour = vBed;
             vec2 fromCorner = vGrid - vGridCorner;
             bool lower = fromCorner.x - fromCorner.y >= 0.0;
+            #ifndef NO_COAST
             // A corner on a coarse coast can have land one side and sea the other.
             if (wet > 1.5) {
                 float land = lower ? mod(wet - 1.0, 2.0) : floor((wet - 1.0) * 0.5);
                 wet = 1.0 - min(land, 1.0);
                 if (wet < 0.5) surface = vBed; else bedColour = farShoreBed(uMethane);
             }
+            #endif
             vec3 coarseColour = lower ? vCoarseLower : vCoarseUpper;
+            #ifndef NO_COAST
             if (coarseColour.r < 0.0 || coarseColour.r > 1.5) {
                 // The parent's coast (see TerrainChunk.parentSurface). Triangles that change between
                 // land and sea do it one by one along the morph.
@@ -1278,6 +1289,7 @@ object Shaders {
                     hides = farWaterHides(depth);
                 }
             }
+            #endif
             // Far water and its crack-hiding skirts share one continuous sea normal.
             if (wet > 0.5) n = normalize(vPosition - uBodyCentre);
             if (wet < 0.5) surface = mix(surface, coarseColour, uMorph);

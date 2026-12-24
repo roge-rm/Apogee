@@ -286,8 +286,9 @@ class WorldLooksPictureTest {
                 }
                 var best = Double.MAX_VALUE
                 repeat(4) {
+                    val recent = RecentGround()
                     val from = System.nanoTime()
-                    for (key in keys) TerrainChunk.build(field, key)
+                    for (key in keys) TerrainChunk.build(field, key, recent)
                     best = minOf(best, (System.nanoTime() - from) * 1e-6 / keys.size)
                 }
                 println("LOOKS build $world level $level of $finest: %.3f ms a chunk".format(best))

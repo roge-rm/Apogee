@@ -9,9 +9,9 @@ import com.rm.apogee.ApogeeApp
 import com.rm.apogee.AppHost
 import com.rm.apogee.WorldGestures
 import com.rm.apogee.core.Folder
-import com.rm.apogee.core.runBackgroundWork
 import com.rm.apogee.game.DiscoveredServer
 import com.rm.apogee.game.ServerBrowser
+import com.rm.apogee.game.buildInSlices
 import com.rm.apogee.platform.PerfHints
 import com.rm.apogee.render.GlRenderer
 import com.rm.apogee.render.PictureStore
@@ -52,6 +52,9 @@ fun main() {
         { app.buildingKeys },
     )
     host.startGamepad()
+    onContext(canvas, host::graphicsLost, host::graphicsBack)
+    onScreensLost(host::screensLost)
+    onReload { app.hidden() }
     document.getElementById("loading")?.remove()
     window.addEventListener("pagehide") { app.hidden() }
     document.addEventListener("visibilitychange") {
@@ -84,6 +87,43 @@ private fun onKeys(onKey: (String, Boolean) -> Boolean, onLost: () -> Unit, buil
     window.addEventListener('keyup', (e) => handle(e, false));
     window.addEventListener('blur', () => onLost());
 }""")
+
+/**
+ * Tells of [canvas] losing its WebGL context, asking the browser to give it back, and of having it
+ * again.
+ */
+private fun onContext(canvas: HTMLCanvasElement, onLost: () -> Unit, onBack: () -> Unit): Unit = js("""{
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); onLost(); });
+    canvas.addEventListener('webglcontextrestored', () => onBack());
+}""")
+
+/** Tells of the screens' own canvas losing its context. It's in the page once they're first drawn. */
+private fun onScreensLost(onLost: () -> Unit): Unit = js("""{
+    const find = () => {
+        for (const d of document.querySelectorAll('#screens div')) {
+            const canvas = d.shadowRoot && d.shadowRoot.querySelector('canvas');
+            if (canvas) { canvas.addEventListener('webglcontextlost', () => onLost()); return; }
+        }
+        setTimeout(find, 500);
+    };
+    find();
+}""")
+
+/** Whether the world's context is gone for now. */
+private fun lost(gl: JsAny?): Boolean = js("!!gl && gl.isContextLost()")
+
+/** Shows or hides the message that the graphics are gone, with its button to reload the page. */
+private fun showLost(on: Boolean): Unit = js("{ document.getElementById('lost').style.display = on ? 'flex' : 'none'; }")
+
+/** Reloads the page from that button, after [save]. */
+private fun onReload(save: () -> Unit): Unit =
+    js("{ document.getElementById('reload').addEventListener('click', () => { try { save(); } finally { location.reload(); } }); }")
+
+private fun after(millis: Int, block: () -> Unit): Int = js("setTimeout(block, millis)")
+
+private fun cancelAfter(id: Int): Unit = js("clearTimeout(id)")
+
+private fun now(): Double = js("performance.now()")
 
 private fun hiddenPage(): Boolean = js("document.visibilityState === 'hidden'")
 
@@ -218,35 +258,90 @@ private class WebHost(private val canvas: HTMLCanvasElement, override val settin
 
     override fun showSurface(renderer: GlRenderer, gestures: WorldGestures) {
         this.renderer = renderer
+        renderer.contextLost = { lost(webGl) }
         canvas.style.display = "block"
+        if (lost(webGl)) waitForGraphics() else startDrawing(renderer)
+    }
+
+    /** Makes [renderer]'s GL objects, and draws with it from the next frame. */
+    private fun startDrawing(renderer: GlRenderer) {
         width = 0; height = 0
         renderer.onSurfaceCreated()
-        lateinit var draw: (Double) -> Unit
-        draw = {
-            val r = this.renderer
-            if (r != null) {
-                // Its buffer at the resolution asked for, which the page stretches to fill it.
-                val scale = devicePixelRatio() * renderScale
-                val w = (canvas.clientWidth * scale).toInt().coerceAtLeast(1)
-                val h = (canvas.clientHeight * scale).toInt().coerceAtLeast(1)
-                if (w != width || h != height) {
-                    width = w; height = h
-                    canvas.width = w; canvas.height = h
-                    r.onSurfaceChanged(w, h)
-                }
-                r.onDrawFrame()
-                // Background work gets a few milliseconds a frame; a page has one thread.
-                runBackgroundWork(BACKGROUND_MILLIS)
-                frame = requestFrame(draw)
-            }
+        cancelFrame(frame)
+        frame = requestFrame(::draw)
+    }
+
+    private fun draw(time: Double) {
+        val r = renderer ?: return
+        // Drawing starts again in [graphicsBack].
+        if (lost(webGl)) return
+        // Its buffer at the resolution asked for, which the page stretches to fill it.
+        val scale = devicePixelRatio() * renderScale
+        val w = (canvas.clientWidth * scale).toInt().coerceAtLeast(1)
+        val h = (canvas.clientHeight * scale).toInt().coerceAtLeast(1)
+        if (w != width || h != height) {
+            width = w; height = h
+            canvas.width = w; canvas.height = h
+            r.onSurfaceChanged(w, h)
         }
-        frame = requestFrame(draw)
+        r.onDrawFrame()
+        // Building gets what's left of the frame; a page has one thread.
+        buildInSlices(
+            if (app.waitingForGround) LOADING_BUILD_MILLIS
+            else (FRAME_MILLIS - (now() - time)).coerceIn(LEAST_BUILD_MILLIS, MOST_BUILD_MILLIS),
+        )
+        frame = requestFrame(::draw)
     }
 
     override fun hideSurface() {
         renderer = null
         cancelFrame(frame)
         canvas.style.display = "none"
+        stopWaiting()
+    }
+
+    /** The timer for the message that the graphics are gone. */
+    private var waiting = 0
+
+    /** Whether the world's stopped for want of graphics. */
+    private var stopped = false
+
+    /** The world canvas lost its context: the driver was reset, or the browser wanted it back. */
+    fun graphicsLost() {
+        if (renderer == null) return
+        cancelFrame(frame)
+        stopped = true
+        app.graphicsLost()
+        waitForGraphics()
+    }
+
+    /** Whether the screens lost theirs. Compose can't draw again after that, so only reloading helps. */
+    private var screensGone = false
+
+    fun screensLost() {
+        screensGone = true
+        stopped = true
+        app.graphicsLost()
+        showLost(true)
+    }
+
+    /** The world has one again, with nothing in it. */
+    fun graphicsBack() {
+        if (screensGone) return
+        stopWaiting()
+        renderer?.let(::startDrawing)
+        if (stopped) app.graphicsBack(inSight = !hiddenPage())
+        stopped = false
+    }
+
+    private fun waitForGraphics() {
+        cancelAfter(waiting)
+        waiting = after(LOST_WAIT_MILLIS) { showLost(true) }
+    }
+
+    private fun stopWaiting() {
+        cancelAfter(waiting)
+        if (!screensGone) showLost(false)
     }
 
     override fun detectTier(): QualityTier = webTier()
@@ -350,7 +445,19 @@ private class WebHost(private val canvas: HTMLCanvasElement, override val settin
     private val menus = com.rm.apogee.input.MenuPad(::screensKey)
 
     private companion object {
-        const val BACKGROUND_MILLIS = 6.0
+        /**
+         * Building stops this far into a frame, in ms, leaving a little of a sixtieth for the
+         * browser, but always gets the least and never more than the most.
+         */
+        const val FRAME_MILLIS = 14.0
+        const val LEAST_BUILD_MILLIS = 5.0
+        const val MOST_BUILD_MILLIS = 8.0
+
+        /** Behind the loading screen, in ms, where only getting it done matters. */
+        const val LOADING_BUILD_MILLIS = 40.0
+
+        /** How long the browser gets to give the graphics back before the message shows, in ms. */
+        const val LOST_WAIT_MILLIS = 3_000
 
         /** The standard gamepad's buttons, by their place in its list. */
         val STANDARD_BUTTONS = listOf(

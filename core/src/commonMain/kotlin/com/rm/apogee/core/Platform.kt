@@ -37,6 +37,9 @@ expect fun fixed(value: Double, decimals: Int): String
  */
 expect class Background(name: String) {
     fun execute(task: () -> Unit)
+
+    /** Runs [step] until it's true, as one job. A browser can stop between steps and go on next frame. */
+    fun executeSteps(step: () -> Boolean)
 }
 
 /**

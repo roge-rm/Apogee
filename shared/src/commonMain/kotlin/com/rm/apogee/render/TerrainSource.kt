@@ -1,6 +1,7 @@
 package com.rm.apogee.render
 
 import com.rm.apogee.platform.AtomicReference
+import com.rm.apogee.platform.synchronized
 import kotlin.concurrent.Volatile
 
 /**
@@ -18,6 +19,8 @@ class TerrainSource {
     class PendingGlobe(val revision: Int, val data: PlanetMesh.Data, val radius: Double = 0.0)
 
     private val globeRef = AtomicReference<PendingGlobe?>(null)
+    private val globeLock = Any()
+    private var globeAsked = 0
 
     /** Built, not uploaded yet. The GL thread drains it. */
     private val pendingChunks = com.rm.apogee.core.concurrentMapOf<ChunkKey, ChunkData>()
@@ -48,7 +51,13 @@ class TerrainSource {
     fun follow(position: com.rm.apogee.core.math.Vec3) = focusRef.set(position.copy())
     fun focus(): com.rm.apogee.core.math.Vec3? = focusRef.get()
 
-    fun publishGlobe(revision: Int, data: PlanetMesh.Data, radius: Double = 0.0) {
+    /** Globe [revision] is being built, so an older one that finishes from now on is dropped. */
+    fun askGlobe(revision: Int) = synchronized(globeLock) { globeAsked = maxOf(globeAsked, revision) }
+
+    /** Hands over a finished globe, unless a newer one has been asked for. */
+    fun publishGlobe(revision: Int, data: PlanetMesh.Data, radius: Double = 0.0) = synchronized(globeLock) {
+        if (revision < globeAsked) return@synchronized
+        globeAsked = revision
         globeRef.set(PendingGlobe(revision, data, radius))
     }
 

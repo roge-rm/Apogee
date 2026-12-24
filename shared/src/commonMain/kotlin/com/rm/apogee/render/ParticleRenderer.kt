@@ -8,9 +8,8 @@ import com.rm.apogee.render.gl.GlData
  * into four triangles, blended, with no depth writes. One streamed vertex buffer; the fixed index
  * pattern only grows.
  */
-class ParticleRenderer {
+class ParticleRenderer(private val lit: () -> ShaderProgram) {
 
-    private val program = ShaderProgram(Shaders.PARTICLE_VERTEX, Shaders.PARTICLE_FRAGMENT, "particles")
     private val vao = IntArray(1)
     private val buffers = IntArray(2)
     private var vertexCapacity = 0
@@ -70,6 +69,7 @@ class ParticleRenderer {
             GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, indices.size * 4, ib, GLES30.GL_STATIC_DRAW)
         }
 
+        val program = lit()
         program.use()
         program.setMat4("uViewProjection", viewProjection)
         program.setVec3("uShift", shift[0], shift[1], shift[2])
@@ -90,7 +90,6 @@ class ParticleRenderer {
     }
 
     fun release() {
-        program.release()
         GLES30.glDeleteBuffers(2, buffers, 0)
         GLES30.glDeleteVertexArrays(1, vao, 0)
     }

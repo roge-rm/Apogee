@@ -68,7 +68,12 @@ class ChunkData(
     var waterRadius: Double = Double.POSITIVE_INFINITY,
     /** Whether a [CoarseCoast] drew its shore. */
     val coarseCoast: Boolean = false,
-)
+) {
+    /** Whether its shore or its parent's, which it morphs from, is a [CoarseCoast]'s. */
+    var drawsCoast = coarseCoast
+    /** The same geometry in a chunk of its own, whose bounds can grow and vertices be let go. */
+    internal fun forUpload() = ChunkData(key, vertices, centre, boundingRadius, null, minimumHeight, waterRadius, coarseCoast)
+}
 
 /** Dry even at the flood grid's maximum level, with room for the shader's float rounding. */
 internal fun tsunamiSafeGround(chunk: ChunkData, radius: Double, tide: Double): Boolean =
@@ -172,13 +177,16 @@ object TerrainChunk {
 
     /**
      * Samples [terrain] into [key]'s geometry, with a one-cell border for normals and slope. Same
-     * central differences as the collider's tiles, so materials line up.
+     * central differences as the collider's tiles, so materials line up. [recent] saves work between
+     * chunks and never changes the result.
      */
-    fun build(terrain: Terrain, key: ChunkKey): ChunkData {
-        val chunk = geometry(terrain, key)
-        val parent = key.parent ?: return chunk
-        val coarse = geometry(terrain, parent)
+    fun build(terrain: Terrain, key: ChunkKey, recent: RecentGround = RecentGround()): ChunkData {
+        val parent = key.parent ?: return kept(terrain, key, recent, null).chunk.forUpload()
+        val around = kept(terrain, parent, recent, null)
+        val chunk = kept(terrain, key, recent, around).chunk.forUpload()
+        val coarse = around.chunk
         chunk.coarseVertices = parentSurface(chunk, coarse, terrain.bodyRadius, terrain.world)
+        chunk.drawsCoast = chunk.coarseCoast || coarse.coarseCoast
         val target = chunk.coarseVertices!!
         for (v in 0 until VERTEX_COUNT) {
             val o = v * COARSE_STRIDE
@@ -199,7 +207,62 @@ object TerrainChunk {
         return chunk
     }
 
-    internal fun geometry(terrain: Terrain, key: ChunkKey): ChunkData {
+    /** The same chunk as [build], calling [pause] between pieces of about a millisecond or less. */
+    suspend fun buildInSlices(terrain: Terrain, key: ChunkKey, recent: RecentGround, pause: suspend () -> Unit): ChunkData {
+        // Left in [recent] a piece at a time, for [build] to put together.
+        val parent = key.parent
+        val around = parent?.let { keptInSlices(terrain, it, recent, null, pause) }
+        keptInSlices(terrain, key, recent, around, pause)
+        pause()
+        return build(terrain, key, recent)
+    }
+
+    private suspend fun keptInSlices(
+        terrain: Terrain, key: ChunkKey, recent: RecentGround, parent: RecentGround.Kept?, pause: suspend () -> Unit,
+    ): RecentGround.Kept {
+        recent.get(terrain, key)?.let { return it }
+        val side = SIDE + 2
+        val heights = DoubleArray(side * side) { Double.NaN }
+        if (parent != null) sharedHeights(key, parent.heights, heights)
+        val n = 1 shl key.level
+        fun warped(first: Int, k: Int) = CubeSphere.warp(-1.0 + 2.0 * (first + (k - 1).toDouble() / CELLS) / n)
+        val direction = Vec3()
+        for (q in 0 until side) {
+            val t = warped(key.j, q)
+            for (p in 0 until side) if (heights[q * side + p].isNaN()) {
+                heights[q * side + p] = terrain.elevation(CubeSphere.directionWarped(key.face, warped(key.i, p), t, direction))
+            }
+            pause()
+        }
+        val chunk = recent.withTones(terrain) { geometry(terrain, key, heights, it) }
+        pause()
+        return RecentGround.Kept(chunk, heights).also { recent.put(terrain, key, it) }
+    }
+
+    /** [key]'s geometry from [recent], or worked out and put there. */
+    private fun kept(terrain: Terrain, key: ChunkKey, recent: RecentGround, parent: RecentGround.Kept?): RecentGround.Kept {
+        recent.get(terrain, key)?.let { return it }
+        val heights = DoubleArray((SIDE + 2) * (SIDE + 2)) { Double.NaN }
+        if (parent != null) sharedHeights(key, parent.heights, heights)
+        val chunk = recent.withTones(terrain) { geometry(terrain, key, heights, it) }
+        return RecentGround.Kept(chunk, heights).also { recent.put(terrain, key, it) }
+    }
+
+    /** Copies [parent]'s heights to the points of [key] that are its own points too: every other one. */
+    private fun sharedHeights(key: ChunkKey, parent: DoubleArray, into: DoubleArray) {
+        val side = SIDE + 2
+        val i = (key.i and 1) * CELLS / 2 + 1
+        val j = (key.j and 1) * CELLS / 2 + 1
+        for (q in 0..CELLS step 2) for (p in 0..CELLS step 2) into[(q + 1) * side + p + 1] = parent[(j + q / 2) * side + i + p / 2]
+    }
+
+    /** [heights] is the grid's with its border: NaN where it's still to be worked out, all filled in after. */
+    internal fun geometry(
+        terrain: Terrain,
+        key: ChunkKey,
+        heights: DoubleArray = DoubleArray((SIDE + 2) * (SIDE + 2)) { Double.NaN },
+        tones: GroundTones = GroundTones(terrain),
+    ): ChunkData {
         val radius = terrain.bodyRadius
         val n = 1 shl key.level
         val bordered = SIDE + 2
@@ -213,13 +276,12 @@ object TerrainChunk {
 
         val count = bordered * bordered
         val dx = DoubleArray(count); val dy = DoubleArray(count); val dz = DoubleArray(count)
-        val heights = DoubleArray(count)
         val direction = Vec3()
         for (q in 0 until bordered) for (p in 0 until bordered) {
             val index = q * bordered + p
             CubeSphere.directionWarped(key.face, warpedS[p], warpedT[q], direction)
             dx[index] = direction.x; dy[index] = direction.y; dz[index] = direction.z
-            heights[index] = terrain.elevation(direction)
+            if (heights[index].isNaN()) heights[index] = terrain.elevation(direction)
         }
 
         val sea = terrain.hasOcean
@@ -259,7 +321,6 @@ object TerrainChunk {
         }
 
         val cellMetres = size(radius, key.level) / CELLS
-        val tones = GroundTones(terrain)
         // A world with its own tones fades out what's smaller than a cell by itself.
         val toned = terrain.look(direction, 0.0, 0.0, cellMetres, tones.look)
         // Every point's ground first where the cells are coarse, so a point can go by its neighbours'.
@@ -323,8 +384,9 @@ object TerrainChunk {
             direction.setTo(dx[index], dy[index], dz[index])
             // Keyed on the global grid position, so shared vertices get the same jitter.
             val jitterKey = jitterKeyFor(key, p, q)
-            if (!toned || !tones.colour(direction, height, slopeAt(index), cellMetres, jitterKey, vertices, base + 6)) {
-                val material = if (coarse) common(index) else terrain.groundMaterial(direction, height, slopeAt(index))
+            val slope = if (coarse && !toned) 0.0 else slopeAt(index)
+            if (!toned || !tones.colour(direction, height, slope, cellMetres, jitterKey, vertices, base + 6)) {
+                val material = if (coarse) common(index) else terrain.groundMaterial(direction, height, slope)
                 TerrainPalette.colour(material, heights[from], jitterKey, vertices, base + 6, terrain.world)
             }
             val landFacets = if (coast != null && wet) coast.landFacets(index, p, q) else 0

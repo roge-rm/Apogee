@@ -29,11 +29,17 @@ class TerrainTileCache(
 
     fun tile(face: Int, i: Int, j: Int): TerrainTile {
         val key = key(face, i, j)
-        val tile = tiles[key] ?: TerrainTile.build(terrain, face, i, j, tilesPerFace).also {
-            builds.incrementAndGet()
-            tiles[key] = it
-            if (tiles.size > capacity) evict()
-        }
+        return used(tiles[key] ?: keep(key, TerrainTile.build(terrain, face, i, j, tilesPerFace)))
+    }
+
+    private fun keep(key: Long, tile: TerrainTile): TerrainTile {
+        builds.incrementAndGet()
+        tiles[key] = tile
+        if (tiles.size > capacity) evict()
+        return tile
+    }
+
+    private fun used(tile: TerrainTile): TerrainTile {
         tile.lastUsed = clock.incrementAndGet()
         return tile
     }
@@ -90,12 +96,20 @@ class TerrainTileCache(
         for (i in i0..i1) for (j in j0..j1) {
             val key = key(face, i, j)
             if (tiles.containsKey(key) || !queued.add(key)) continue
-            builder.execute {
+            var making: TerrainTile.Making? = null
+            builder.executeSteps {
+                var going = false
                 try {
-                    tile(face, i, j)
+                    // Something may have needed it, and built it, while this waited.
+                    if (!tiles.containsKey(key)) {
+                        val made = making ?: TerrainTile.Making(terrain, face, i, j, tilesPerFace).also { making = it }
+                        going = !made.step()
+                        if (!going) used(keep(key, made.tile()))
+                    }
                 } finally {
-                    queued.remove(key)
+                    if (!going) queued.remove(key)
                 }
+                !going
             }
         }
     }
