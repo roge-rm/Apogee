@@ -105,7 +105,7 @@ fun ChatToasts(hud: HudState, modifier: Modifier = Modifier) {
                 toast.line,
                 Modifier
                     .alpha(fade)
-                    .background(Color.Black.alpha(0.55f), RoundedCornerShape(6.dp))
+                    .background(Color.Black.alpha(ApogeeAlpha.SCRIM), RoundedCornerShape(6.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             )
         }

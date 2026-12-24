@@ -7,6 +7,7 @@ import com.rm.apogee.core.world.Command
 import com.rm.apogee.core.world.Protocol
 import com.rm.apogee.core.world.ServerMessage
 import com.rm.apogee.core.world.Snapshot
+import com.rm.apogee.core.world.VersionCheck
 import com.rm.apogee.core.world.VesselKinematics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -271,6 +272,7 @@ class GameClient(
                         stripe = stripe,
                         choosing = choosing,
                         password = password,
+                        release = Protocol.RELEASE,
                     )
                 ),
             )
@@ -339,7 +341,7 @@ class GameClient(
                 // Already in: the host has sent this player out.
                 sentOut = connected
                 needsPassword = message.needsPassword
-                rejectionReason = message.reason
+                rejectionReason = VersionCheck.plain(message.reason)
                 connected = false
             }
 

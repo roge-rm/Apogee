@@ -12,6 +12,7 @@ import com.rm.apogee.core.world.Command
 import com.rm.apogee.core.world.PartEventKind
 import com.rm.apogee.core.world.Protocol
 import com.rm.apogee.core.world.ServerMessage
+import com.rm.apogee.core.world.VersionCheck
 import com.rm.apogee.core.world.World
 import com.rm.apogee.core.world.WorldEvent
 import com.rm.apogee.net.Channel
@@ -672,6 +673,16 @@ class GameServer(
         }
     }
 
+    /** Turns [session] away, saying whether the game or this server is the older one. */
+    private suspend fun refuseVersion(session: PlayerSession, hello: ClientMessage.Hello) {
+        val reason = VersionCheck.update(
+            gameProtocol = hello.protocolVersion, gameRelease = hello.release, gameTerrain = hello.terrainGeneration,
+            serverProtocol = Protocol.VERSION, serverRelease = Protocol.RELEASE, serverTerrain = TerrainField.GENERATION,
+        )
+        session.send(ServerMessage.Rejected(reason), Channel.CONTROL)
+        disconnect(session)
+    }
+
     /**
      * Refuses a mismatched client. A protocol mismatch misreads messages; a catalogue, terrain or
      * system mismatch reads them fine but the two simulations quietly drift apart.
@@ -691,14 +702,7 @@ class GameServer(
             return
         }
         if (hello.protocolVersion != Protocol.VERSION) {
-            session.send(
-                ServerMessage.Rejected(
-                    "Protocol mismatch: server speaks ${Protocol.VERSION}, " +
-                        "client speaks ${hello.protocolVersion}"
-                ),
-                Channel.CONTROL,
-            )
-            disconnect(session)
+            refuseVersion(session, hello)
             return
         }
         if (config.maxPlayers > 0 && playerCount >= config.maxPlayers) {
@@ -712,39 +716,11 @@ class GameServer(
             disconnect(session)
             return
         }
-        if (hello.catalogHash != world.catalog.contentHash) {
-            session.send(
-                ServerMessage.Rejected(
-                    "Part catalogue mismatch: server has ${world.catalog.contentHash}, " +
-                        "client has ${hello.catalogHash}"
-                ),
-                Channel.CONTROL,
-            )
-            disconnect(session)
-            return
-        }
-        if (hello.terrainGeneration != TerrainField.GENERATION) {
-            session.send(
-                ServerMessage.Rejected(
-                    "Terrain mismatch: the server's world is terrain generation " +
-                        "${TerrainField.GENERATION}, this game has ${hello.terrainGeneration}. " +
-                        "Both need the same version of Apogee."
-                ),
-                Channel.CONTROL,
-            )
-            disconnect(session)
-            return
-        }
-
-        if (hello.systemHash != world.system.contentHash) {
-            session.send(
-                ServerMessage.Rejected(
-                    "Solar system mismatch: the server's worlds are ${world.system.contentHash}, " +
-                        "this game's are ${hello.systemHash}. Both need the same version of Apogee."
-                ),
-                Channel.CONTROL,
-            )
-            disconnect(session)
+        if (hello.catalogHash != world.catalog.contentHash ||
+            hello.terrainGeneration != TerrainField.GENERATION ||
+            hello.systemHash != world.system.contentHash
+        ) {
+            refuseVersion(session, hello)
             return
         }
 

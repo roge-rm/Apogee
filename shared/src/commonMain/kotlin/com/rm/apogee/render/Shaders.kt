@@ -617,6 +617,55 @@ object Shaders {
         }
     """.trimIndent()
 
+    /** The builder's room: a wall that darkens upward and a floor with a lit patch and faint lines. */
+    val ROOM_FRAGMENT = """
+        #version 300 es
+        precision highp float;
+
+        in vec2 vNdc;
+
+        uniform vec3 uCameraRight;
+        uniform vec3 uCameraUp;
+        uniform vec3 uCameraForward;
+        uniform float uTanHalfFov;
+        uniform float uAspect;
+        uniform vec3 uCamera;            // design space, metres, as is the rest
+        uniform vec3 uUp;
+        uniform vec3 uAhead;
+        uniform vec3 uCentre;
+        uniform float uFloor;
+        uniform float uReach;
+
+        out vec4 fragColor;
+
+        void main() {
+            vec3 ray = normalize(uCameraForward + uCameraRight * (vNdc.x * uTanHalfFov * uAspect) + uCameraUp * (vNdc.y * uTanHalfFov));
+            float rise = dot(ray, uUp);
+            vec3 level = vec3(0.225, 0.250, 0.325);
+            vec3 colour = rise > 0.0
+                ? mix(level, vec3(0.085, 0.095, 0.145), smoothstep(0.0, 0.8, rise))
+                : mix(level, vec3(0.120, 0.130, 0.175), smoothstep(0.0, 0.5, -rise));
+            float over = dot(uCamera, uUp) - uFloor;
+            // From underneath there's no floor in the way.
+            vec3 at = uCamera + ray * (over / max(-rise, 1e-3));
+            vec2 grid = vec2(dot(at, uAhead), dot(at, cross(uUp, uAhead))) * 0.5;
+            vec2 wide = max(fwidth(grid), vec2(1e-4));
+            if (over > 0.0 && rise < -1e-3) {
+                vec3 away = at - uCentre;
+                away -= uUp * dot(away, uUp);
+                float lit = exp(-dot(away, away) / (uReach * uReach));
+                colour = mix(colour, vec3(0.270, 0.285, 0.345), lit);
+                vec2 off = abs(fract(grid - 0.5) - 0.5) / wide;
+                // Gone where they'd be too close together to tell apart.
+                float line = (1.0 - min(min(off.x, off.y), 1.0)) * clamp(1.0 - 3.0 * max(wide.x, wide.y), 0.0, 1.0);
+                colour += 0.055 * line * lit;
+            }
+            // A little noise, so the slow gradient doesn't band.
+            colour += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+            fragColor = vec4(colour, 1.0);
+        }
+    """.trimIndent()
+
     /** Stars, and an atmosphere that thins with altitude. The view ray comes from the camera basis. */
     val SKY_FRAGMENT = """
         #version 300 es
@@ -750,19 +799,27 @@ object Shaders {
         layout(location = 2) in vec3 aColour;
         layout(location = 3) in vec4 aInstance;
         layout(location = 4) in float aYaw;
+        // How much the ground under it climbs along the basis's two level axes.
+        layout(location = 5) in vec2 aClimb;
 
         uniform mat4 uModel;
         uniform mat4 uViewProjection;
-        // East, up and north at the block, as columns.
+        // East, up and south at the block, as columns.
         uniform mat3 uBasis;
-        // The wind at the block, in the same east, up and north axes, in m/s.
+        // The wind at the block, in the same axes, in m/s.
         uniform vec3 uWind;
         uniform float uTime;
         // Each world's own colour for the kind, multiplied in.
         uniform vec3 uTint;
+        // 1 for loose stones, lying along the ground. 0 stands upright.
+        uniform float uLie;
+        uniform float uFlatLight;  // as TERRAIN_FRAGMENT has it
+        uniform vec3 uSunDirection;
 
         flat out vec3 vNormal;
         flat out vec3 vColour;
+        // How much sun gets past the slope it's on.
+        flat out float vSunlit;
         out float vDistance;
         out vec3 vPosition;
 
@@ -779,10 +836,15 @@ object Shaders {
                 float reach = turned.y * turned.y / (turned.y + 6.0);
                 turned.xz += (uWind.xz / speed) * reach * bend;
             }
+            turned.y += dot(aClimb, turned.xz) * uLie;
             vec3 n = vec3(c * aNormal.x - s * aNormal.z, aNormal.y, s * aNormal.x + c * aNormal.z);
+            n.xz -= aClimb * n.y * uLie;
             vec4 world = uModel * vec4(uBasis * turned + aInstance.xyz, 1.0);
             vNormal = normalize(mat3(uModel) * (uBasis * n));
             vColour = aColour * uTint;
+            // Dark where the ground is turned from the sun. A tree's top stands clear of it.
+            vec3 ground = normalize(mat3(uModel) * (uBasis * vec3(-aClimb.x, 1.0, -aClimb.y)));
+            vSunlit = mix(smoothstep(0.0, 0.15, dot(ground, uSunDirection)), 1.0, max(smoothstep(2.0, 6.0, turned.y), uFlatLight));
             vDistance = length(world.xyz);
             vPosition = world.xyz;
             gl_Position = uViewProjection * world;
@@ -796,6 +858,7 @@ object Shaders {
 
         flat in vec3 vNormal;
         flat in vec3 vColour;
+        flat in float vSunlit;
         in float vDistance;
         in vec3 vPosition;
 
@@ -821,7 +884,7 @@ object Shaders {
             float lambert = max(dot(n, uSunDirection), 0.0) * direct;
             vec3 moon = MOON * (0.55 + 0.45 * max(-dot(n, uSunDirection), 0.0) * direct) * (0.4 + 0.6 * uLightScale);
             vec3 sea = underSea(vPosition);
-            vec3 lit = vColour * ((0.28 + lambert * 0.9 * uLightScale) * uDaylight + moon * moonLeft(uDaylight) + duskGlow(uDaylight)) * sea;
+            vec3 lit = vColour * ((mix(0.08, 0.28, vSunlit) + lambert * vSunlit * 0.9 * uLightScale) * uDaylight + moon * moonLeft(uDaylight) + duskGlow(uDaylight)) * sea;
             lit += vColour * FLASH * uFlash * sea;
             if (uLampCount > 0) lit += vColour * lampLight(vPosition, n);
             float haze = (1.0 - exp(-vDistance / max(uHazeDistance, 1.0))) * uAtmosphereFactor;

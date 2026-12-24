@@ -84,12 +84,63 @@ object ScatterMeshes {
             }
         }
 
+        /**
+         * A stone half buried at ([x], [z]): [sides] round its foot, [half] across, up to a short
+         * ridge [top] high. Its foot is sunk [top] deep, so uneven ground doesn't show under it.
+         */
+        fun stone(seed: Int, x: Float, z: Float, half: Float, top: Float, sides: Int, r: Float, g: Float, b: Float) {
+            fun h(k: Int, i: Int) = Noise.hash(seed, k, i, 0).toFloat()
+            val foot = Array(sides) { k ->
+                val a = (k + 0.5 * h(k, 0)) * 2.0 * Math.PI / sides
+                val out = half * (0.75f + 0.5f * h(k, 1))
+                floatArrayOf(x + (cos(a) * out).toFloat(), -top, z + (sin(a) * out).toFloat())
+            }
+            val crown = Array(sides) { k ->
+                val inward = 0.45f + 0.3f * h(k, 2)
+                floatArrayOf(x + (foot[k][0] - x) * inward, top * (0.6f + 0.4f * h(k, 3)), z + (foot[k][2] - z) * inward)
+            }
+            fun face(p: FloatArray, q: FloatArray, w: FloatArray, k: Int) {
+                val shade = 0.88f + 0.24f * h(k, 4)
+                triangle(p, q, w, r * shade, g * shade, b * shade)
+            }
+            for (k in 0 until sides) {
+                val n = (k + 1) % sides
+                face(foot[k], crown[k], foot[n], k)
+                face(crown[k], crown[n], foot[n], k + sides)
+            }
+            for (k in 1 until sides - 1) face(crown[0], crown[k + 1], crown[k], k + sides * 2)
+        }
+
         fun build(): Data {
             val vertices = FloatArray(v.size) { v[it] }
             val count = v.size / STRIDE_FLOATS
             return Data(vertices, ShortArray(count) { it.toShort() })
         }
     }
+
+    /** Kind [k] of [ScatterDraw]: a [ScatterKind], or the loose stones and slabs. */
+    fun build(k: Int): Data {
+        if (k < ScatterDraw.STONES) return build(ScatterKind.of(k))
+        val b = Builder()
+        val grey = 0.46f
+        if (k == ScatterDraw.STONES) {
+            // One stone bigger than the rest, none higher than a wheel rolls over.
+            for (i in STONE_SPOTS.indices step 4) b.stone(700 + i, STONE_SPOTS[i], STONE_SPOTS[i + 1], STONE_SPOTS[i + 2], STONE_SPOTS[i + 3], if (i == 0) 5 else 4, grey, grey, grey)
+        } else {
+            b.stone(801, 0f, 0f, 1.0f, 0.10f, 6, grey * 0.85f, grey * 0.85f, grey * 0.85f)
+            b.stone(802, 0.9f, 0.7f, 0.6f, 0.07f, 5, grey * 0.8f, grey * 0.8f, grey * 0.8f)
+        }
+        return b.build()
+    }
+
+    /** The loose stones of one cluster: x, z, half width and height above the ground, in metres. */
+    private val STONE_SPOTS = floatArrayOf(
+        0f, 0f, 0.26f, 0.16f,
+        0.7f, 0.35f, 0.13f, 0.08f,
+        -0.5f, 0.75f, 0.10f, 0.06f,
+        -0.85f, -0.4f, 0.16f, 0.09f,
+        0.35f, -0.9f, 0.08f, 0.05f,
+    )
 
     /** A kind's mesh in metres at its usual size: a boulder's radius, a tree's height. */
     fun build(kind: ScatterKind): Data {

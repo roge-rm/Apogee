@@ -35,6 +35,13 @@ interface Terrain {
      */
     fun groundMaterial(direction: Vec3, elevation: Double, slope: Double): SurfaceMaterial = material(direction, elevation, slope)
 
+    /**
+     * What the ground looks like beyond its material, into [out], for drawing only. [cell] is how far
+     * apart the drawn points are, in metres, and anything finer fades out. False where the world has
+     * no look of its own.
+     */
+    fun look(direction: Vec3, elevation: Double, slope: Double, cell: Double, out: GroundLook): Boolean = false
+
     /** The sampled, cached form of this surface, which the collider reads. */
     val tiles: TerrainTileCache
 

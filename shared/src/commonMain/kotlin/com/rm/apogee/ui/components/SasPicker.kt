@@ -54,6 +54,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.format
 
@@ -90,7 +91,7 @@ fun SasButton(
     Box {
         Surface(
             shape = CircleShape,
-            color = if (enabled) ApogeeColors.Prograde.alpha(0.3f) else Color.White.alpha(ApogeeAlpha.CONTROL_FILL),
+            color = if (enabled) ApogeeColors.Prograde.alpha(0.3f).overDark(ApogeeAlpha.SCRIM) else Color.White.alpha(ApogeeAlpha.CONTROL_FILL).overDark(),
             modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.SAS).size(40.dp),
         ) {
             Box(

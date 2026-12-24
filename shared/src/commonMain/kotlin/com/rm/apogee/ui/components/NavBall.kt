@@ -1,6 +1,7 @@
 package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.layout.padding
@@ -114,7 +115,9 @@ fun NavBall(
                 .align(androidx.compose.ui.Alignment.BottomEnd)
                 .padding(end = 0.dp, bottom = 0.dp)
                 .then(if (onCycleFrame != null) Modifier.clickable(onClick = onCycleFrame) else Modifier)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
         )
     }
 }

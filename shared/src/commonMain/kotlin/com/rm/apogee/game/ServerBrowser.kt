@@ -1,6 +1,7 @@
 package com.rm.apogee.game
 
 import com.rm.apogee.core.world.Protocol
+import com.rm.apogee.core.world.VersionCheck
 import com.rm.apogee.net.ServerBeacon
 import kotlinx.coroutines.CoroutineScope
 
@@ -31,13 +32,9 @@ class DiscoveredServer(
         private fun isLoopback(address: String) = address.startsWith("127.") || address == "::1"
     }
 
-    fun incompatibilityReason(localCatalogHash: String): String? = when {
-        beacon.protocolVersion != Protocol.VERSION ->
-            "Different game version"
-        beacon.catalogHash != localCatalogHash ->
-            "Different parts"
-        else -> null
-    }
+    fun incompatibilityReason(localCatalogHash: String): String? =
+        if (compatible && beacon.catalogHash == localCatalogHash) null
+        else VersionCheck.update(gameProtocol = Protocol.VERSION, gameRelease = Protocol.RELEASE, serverProtocol = beacon.protocolVersion, serverRelease = beacon.release)
 }
 
 /**

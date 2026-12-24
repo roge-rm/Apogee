@@ -50,6 +50,7 @@ import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 import kotlin.math.roundToInt
 
 /** What the rail's switches do. */
@@ -257,7 +258,7 @@ private fun RailButton(s: RailSwitch) {
         (s.control?.let { Modifier.pointedAt(it) } ?: Modifier)
             .size(RAIL_BUTTON)
             .clip(RoundedCornerShape(Dimens.CornerSmall))
-            .background(if (s.on) s.tint.alpha(0.28f) else Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .background(if (s.on) s.tint.alpha(0.28f).overDark(ApogeeAlpha.SCRIM) else Color.Black.alpha(ApogeeAlpha.SCRIM))
             .then(
                 if (s.onLongPress != null) Modifier.combinedClickable(onClick = s.onTap, onLongClick = s.onLongPress)
                 else Modifier.clickable(onClick = s.onTap),

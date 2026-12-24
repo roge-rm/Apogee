@@ -186,7 +186,7 @@ class TcpIntegrationTest {
         client.connect(net)
 
         pumpUntil(server, "the rejection") { client.rejectionReason != null }
-        assertTrue(client.rejectionReason!!.contains("catalogue", ignoreCase = true))
+        assertEquals(com.rm.apogee.core.world.VersionCheck.UPDATE_BOTH, client.rejectionReason)
         assertEquals(0, server.playerCount)
     }
 

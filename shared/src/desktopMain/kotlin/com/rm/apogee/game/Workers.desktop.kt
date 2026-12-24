@@ -43,6 +43,7 @@ actual fun openToNetwork(
             protocolVersion = com.rm.apogee.core.world.Protocol.VERSION,
             catalogHash = catalogHash,
             locked = locked,
+            release = com.rm.apogee.core.world.Protocol.RELEASE,
         )
     }
     return NetworkHost(tcp.boundPort) { beacon.cancel(); tcp.stop() }

@@ -198,6 +198,27 @@ internal class LunaLand(seed: Int, private val radius: Double) {
         return if (mare > 0.5) SurfaceMaterial.BASALT else SurfaceMaterial.REGOLITH
     }
 
+    /** See [Terrain.look]. */
+    fun look(nx: Double, ny: Double, nz: Double, slope: Double, cell: Double, out: GroundLook) {
+        out.clear()
+        // Ice and frost come only near the poles, so the material's own rules matter only there.
+        out.material = if (abs(ny) > POLAR_FROST) material(nx, ny, nz, slope) else SurfaceMaterial.REGOLITH
+        val px = nx * radius; val py = ny * radius; val pz = nz * radius
+        val mare = mare(px, py, pz)
+        out.dark = Landforms.smooth((mare - 0.42) / 0.16)
+        out.high = 1.0 - mare
+        out.rock = Landforms.smooth((slope - 0.15) / 0.1)
+        // [rayed]'s craters are the same ones the height has.
+        rayed.look(px, py, pz, 0.45 + 0.55 * (1.0 - mare), cell, out, rays = true)
+        val x = Closeup.chord(nx, ny, nz, BRIGHT, radius) / BRIGHT_RADIUS
+        if (x < 7.0) {
+            val dx = nx - BRIGHT[0]; val dy = ny - BRIGHT[1]; val dz = nz - BRIGHT[2]
+            val d = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-9)
+            val ray = Craters.ray(wrinkleSeed + 3, dx / d, dy / d, dz / d, 0.55 + 0.05 * (x - 1.5), x * BRIGHT_RADIUS, cell)
+            out.ray = maxOf(out.ray, ray * Landforms.smooth((7.0 - x) / 1.5), 1.0 - Landforms.smooth((x - 1.3) / 0.5))
+        }
+    }
+
     private fun fbm(seed: Int, x: Double, y: Double, z: Double, frequency: Double, octaves: Int): Double {
         var f = frequency
         var a = 1.0

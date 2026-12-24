@@ -43,6 +43,24 @@ class CodecTest {
         assertEquals(ServerMessage.Career(state.copy(grandTour = null), listOf(first)), back)
     }
 
+    /** A hello as 0.11.0 has it. */
+    @kotlinx.serialization.Serializable
+    private data class OldHello(
+        val protocolVersion: Int, val catalogHash: String, val playerName: String, val clientId: String,
+        val terrainGeneration: Int = 0, val systemHash: String = "", val stripe: Int = -1, val choosing: Boolean = false, val password: String = "",
+    )
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test
+    fun `an older server reads a hello with a release in it, and a newer one a hello without`() {
+        val format = kotlinx.serialization.protobuf.ProtoBuf { encodeDefaults = false }
+        val hello = ClientMessage.Hello(Protocol.VERSION, "parts", "Pilot", "install-1", 9, "worlds", 2, true, "secret", release = Protocol.RELEASE)
+        val old = OldHello(Protocol.VERSION, "parts", "Pilot", "install-1", 9, "worlds", 2, true, "secret")
+        assertEquals(old, format.decodeFromByteArray(OldHello.serializer(), format.encodeToByteArray(ClientMessage.Hello.serializer(), hello)))
+        assertEquals(hello.copy(release = 0), format.decodeFromByteArray(ClientMessage.Hello.serializer(), format.encodeToByteArray(OldHello.serializer(), old)))
+        assertEquals(hello, Codec.decodeClientMessage(Codec.encode(hello)))
+    }
+
     /** The first of a craft's systems, as an older client has them. */
     @kotlinx.serialization.Serializable
     private data class OldSystems(val vessel: Long, val charge: Float, val capacity: Float)

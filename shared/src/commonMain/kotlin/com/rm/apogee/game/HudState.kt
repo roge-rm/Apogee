@@ -618,6 +618,12 @@ class HudFade {
         const val IDLE_NANOS = 300_000_000_000L
 
         /** How much of the control opacity is left once faded. */
-        const val FADED = 0.35f
+        const val FADED = 0.4f
+
+        /** The least the fade leaves, so dimmed controls can still be found over snow. */
+        private const val LEAST = 0.25f
+
+        /** What controls set to [opacity] fade to. */
+        fun faded(opacity: Float): Float = (opacity * FADED).coerceAtLeast(minOf(opacity, LEAST))
     }
 }

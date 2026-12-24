@@ -156,6 +156,7 @@ class GameSettings(private val prefs: Preferences) {
     /** The full stats card, or just the one-line chip. Open by default only where there's room. */
     var builderStatsOpenPortrait: Boolean by booleanPref(KEY_BUILDER_STATS_PORTRAIT, false)
     var builderStatsOpenLandscape: Boolean by booleanPref(KEY_BUILDER_STATS_LANDSCAPE, true)
+    var builderStatsOpenTight: Boolean by booleanPref(KEY_BUILDER_STATS_TIGHT, false)
     /** The drawer tab last used, for a craft standing up and one lying down. */
     var builderTabVertical: String by stringPref(KEY_BUILDER_TAB_VERTICAL, "ALL")
     var builderTabHorizontal: String by stringPref(KEY_BUILDER_TAB_HORIZONTAL, "ALL")
@@ -317,6 +318,7 @@ class GameSettings(private val prefs: Preferences) {
         const val KEY_BUILDER_STAGES = "builder_stages_open"
         const val KEY_BUILDER_STATS_PORTRAIT = "builder_stats_open_portrait"
         const val KEY_BUILDER_STATS_LANDSCAPE = "builder_stats_open_landscape"
+        const val KEY_BUILDER_STATS_TIGHT = "builder_stats_open_tight"
         const val KEY_BUILDER_TAB_VERTICAL = "builder_tab_vertical"
         const val KEY_BUILDER_TAB_HORIZONTAL = "builder_tab_horizontal"
         const val KEY_DEBUG_OVERLAY = "debug_overlay"

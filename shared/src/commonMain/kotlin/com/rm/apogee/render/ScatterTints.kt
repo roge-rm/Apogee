@@ -10,6 +10,7 @@ object ScatterTints {
 
     /** Rocks by world. Anything else keeps its own colour. */
     private val ROCKS: Map<String, FloatArray> = mapOf(
+        "luna" to rgb(1.18f, 1.15f, 1.10f),
         "celer" to rgb(0.90f, 0.88f, 0.86f),
         "caligo" to rgb(1.05f, 0.85f, 0.65f),
         "rubra" to rgb(1.25f, 0.75f, 0.55f),
@@ -26,7 +27,7 @@ object ScatterTints {
         "portitor" to rgb(0.95f, 0.95f, 0.95f),
     )
 
-    private val rocks = setOf(ScatterKind.BOULDER_SMALL.ordinal, ScatterKind.BOULDER_LARGE.ordinal, ScatterKind.PINNACLE.ordinal)
+    private val rocks = setOf(ScatterKind.BOULDER_SMALL.ordinal, ScatterKind.BOULDER_LARGE.ordinal, ScatterKind.PINNACLE.ordinal, ScatterDraw.STONES, ScatterDraw.SLABS)
 
     /** Kind [kind]'s tint on [world]. */
     fun of(world: String, kind: Int): FloatArray =

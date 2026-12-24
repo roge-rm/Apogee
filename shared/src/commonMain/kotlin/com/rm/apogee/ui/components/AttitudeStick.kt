@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -67,7 +68,7 @@ fun AttitudeStick(
             .size(size)
             .onSizeChanged { extentPx = it.width.toFloat().coerceAtLeast(1f) }
             .clip(CircleShape)
-            .background(Color.White.alpha(ApogeeAlpha.FILL_FAINT))
+            .background(Color.White.alpha(ApogeeAlpha.FILL_FAINT).overDark(STICK_BACKING))
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { apply(it) },
@@ -119,8 +120,8 @@ fun HoldButton(
             .size(size)
             .clip(CircleShape)
             .background(
-                if (held) ApogeeColors.Accent.alpha(0.5f)
-                else Color.White.alpha(ApogeeAlpha.CONTROL_FILL)
+                (if (held) ApogeeColors.Accent.alpha(0.5f)
+                else Color.White.alpha(ApogeeAlpha.CONTROL_FILL)).overDark()
             )
             .pointerInput(Unit) {
                 awaitEachGesture {
@@ -144,3 +145,6 @@ fun HoldButton(
         )
     }
 }
+
+/** The stick is big, so it hides less of the view than the buttons do. */
+private const val STICK_BACKING = 0.36f

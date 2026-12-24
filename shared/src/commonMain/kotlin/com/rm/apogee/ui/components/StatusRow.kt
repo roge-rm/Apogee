@@ -67,6 +67,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -314,7 +315,7 @@ private fun Chip(chip: StatusChip, alpha: Float, onTap: () -> Unit) {
             .background(
                 when {
                     chip.solid -> androidx.compose.ui.graphics.lerp(chip.colour, Color.Black, SOLID_DARKER)
-                    chip.danger -> chip.colour.alpha(0.3f)
+                    chip.danger -> chip.colour.alpha(0.3f).overDark(ApogeeAlpha.SCRIM)
                     else -> Color.Black.alpha(ApogeeAlpha.SCRIM)
                 },
             )

@@ -309,7 +309,48 @@ internal class RubraLand(seed: Int, private val radius: Double) : WorldLand {
         return SurfaceMaterial.RED_DUST
     }
 
+    override fun look(nx: Double, ny: Double, nz: Double, elevation: Double, slope: Double, cell: Double, out: GroundLook): Boolean {
+        out.clear()
+        val px = nx * radius; val py = ny * radius; val pz = nz * radius
+        out.material = if (abs(ny) > 0.955) SurfaceMaterial.ICE else SurfaceMaterial.RED_DUST
+        val low = lowland(ny, px, py, pz)
+        out.high = 1.0 - low
+        out.rock = Landforms.smooth((slope - 0.14) / 0.12)
+        if (slope > 0.08) out.layers = Landforms.smooth((layered(nx, ny, nz) - 0.1) / 0.3) * Landforms.smooth((slope - 0.08) / 0.12)
+        craters.look(px, py, pz, 1.0 - 0.75 * low, cell, out)
+        val mount = distance(nx, ny, nz, GREAT_MOUNT, radius)
+        if (mount < 34_000.0) out.flank = 1.0 - Landforms.smooth((mount - 20_000.0) / 14_000.0)
+        val dunes = Landforms.smooth((dunefield(px, py, pz, ny) - 0.15) / 0.6)
+        // From high up the fields are too small for a cell, and the north is a little darker instead.
+        val fields = GroundLook.shows(4_000.0, cell)
+        out.dark = Landforms.smooth((ny - 0.1) / 0.06) * (dunes * fields + DUNES_SHARE * (1.0 - fields))
+        if (dunes > 0.0) {
+            // Seen from too high to tell crests apart, they're all the same dark sand.
+            val seen = GroundLook.shows(260.0, cell * 2.0)
+            if (seen > 0.0) out.crest = seen * dunes * Landforms.duneCrest(close + 7, px, py, pz, nz, 0.0, -nx, 260.0)
+        }
+        // The dark tracks, no thinner than a drawn cell and fainter where that widens them.
+        if (cell < TRACK_CELL && slope < 0.12 && dunes < 1.0) {
+            val width = maxOf(TRACK_WIDTH, cell / 700.0)
+            val off = abs(Noise.simplex(close + 10, px / 900.0, py / 2_600.0, pz / 900.0))
+            out.track = (1.0 - Landforms.smooth((off / width - 0.6) / 0.8)) * (TRACK_WIDTH / width) *
+                Landforms.smooth((TRACK_CELL - cell) / (TRACK_CELL * 0.6))
+        }
+        if (ny < 0.0 && slope < 0.05 && elevation > -1_000.0 && elevation < 600.0 && cell < 900.0) {
+            out.salt = Landforms.smooth((Noise.simplex(close + 11, px / 1_800.0, py / 1_800.0, pz / 1_800.0) - 0.57) / 0.1) *
+                (1.0 - Landforms.smooth((slope - 0.02) / 0.02)) * GroundLook.shows(900.0, cell)
+        }
+        return true
+    }
+
     companion object {
+        /** Half a dust devil track's width in its noise, and how far apart drawn points can be and still show one, in metres. */
+        private const val TRACK_WIDTH = 0.007
+        private const val TRACK_CELL = 60.0
+
+        /** About how much of the north the dune fields cover. */
+        private const val DUNES_SHARE = 0.12
+
         /** The Steps: layered mesas at the Rift's east end. */
         val STEPS = listOf(at(-11.0, -58.0), at(-11.0, -46.0))
         val GREAT_MOUNT = at(18.0, -134.0)

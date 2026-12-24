@@ -5,7 +5,6 @@ import com.rm.apogee.render.gl.GlData
 import com.rm.apogee.core.math.Mat4
 import com.rm.apogee.core.math.Quat
 import com.rm.apogee.core.math.Vec3
-import com.rm.apogee.core.terrain.ScatterKind
 
 /**
  * Draws scatter, instanced: one mesh per kind, one instance buffer per block. GL thread only;
@@ -25,7 +24,7 @@ class ScatterRenderer {
     private val kindIbo = IntArray(ScatterDraw.KINDS)
     private val kindIndexCount = IntArray(ScatterDraw.KINDS)
 
-    /** Block key to its instance buffer, and the revision uploaded into it. */
+    /** Block key to its instance buffer, and the [ScatterDraw.serial] uploaded into it. */
     private val blockBuffers = HashMap<Long, Pair<Int, Int>>()
     private val lastDrawn = HashMap<Long, Long>()
     private var frame = 0L
@@ -37,9 +36,8 @@ class ScatterRenderer {
         GLES30.glGenVertexArrays(ScatterDraw.KINDS, kindVao, 0)
         GLES30.glGenBuffers(ScatterDraw.KINDS, kindVbo, 0)
         GLES30.glGenBuffers(ScatterDraw.KINDS, kindIbo, 0)
-        for (kind in ScatterKind.entries) {
-            val data = ScatterMeshes.build(kind)
-            val k = kind.ordinal
+        for (k in 0 until ScatterDraw.KINDS) {
+            val data = ScatterMeshes.build(k)
             kindIndexCount[k] = data.indices.size
             GLES30.glBindVertexArray(kindVao[k])
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, kindVbo[k])
@@ -61,6 +59,8 @@ class ScatterRenderer {
             GLES30.glVertexAttribDivisor(3, 1)
             GLES30.glEnableVertexAttribArray(4)
             GLES30.glVertexAttribDivisor(4, 1)
+            GLES30.glEnableVertexAttribArray(5)
+            GLES30.glVertexAttribDivisor(5, 1)
         }
         GLES30.glBindVertexArray(0)
     }
@@ -95,6 +95,7 @@ class ScatterRenderer {
         program.setFloat("uFlash", world.flash)
         world.sky.haze.let { program.setVec3("uHaze", it[0], it[1], it[2]) }
         program.setFloat("uDaylight", daylight)
+        program.setFloat("uFlatLight", world.flatLight.coerceIn(0f, 1f))
         program.setFloat("uFogDistance", world.fogDistance.toFloat())
         program.setVec3("uFogColor", fogColor[0], fogColor[1], fogColor[2])
         if (fog != null) fog(program) else program.setFloat("uDustFog", 0f)
@@ -108,27 +109,28 @@ class ScatterRenderer {
         for (block in list) {
             if (block.offsets.isEmpty()) continue
             var buffer = blockBuffers[block.key]
-            if (buffer == null || buffer.second != block.revision) {
+            if (buffer == null || buffer.second != block.serial) {
                 if (uploads >= MAX_UPLOADS_PER_FRAME) continue
-                val data = block.instances ?: continue
+                val data = block.instances
                 val id = buffer?.first ?: IntArray(1).also { GLES30.glGenBuffers(1, it, 0) }[0]
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, id)
                 val bb = GlData(maxOf(data.size, 1) * 4)
                 bb.putFloats(data)
                 GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, data.size * 4, bb, GLES30.GL_STATIC_DRAW)
-                buffer = id to block.revision
+                buffer = id to block.serial
                 blockBuffers[block.key] = buffer
-                block.instances = null
                 uploads++
             }
 
             bodyRotation.rotate(block.centre, centre)
             centre.subInPlace(cameraPos)
             if ((centre dot cameraForward) < -block.boundingRadius) continue
+            val away = centre.length
             centre.addInPlace(cameraPos)
             model.setFromTrs(centre, bodyRotation, cameraPos)
             program.setMat4("uModel", model.m)
             program.setMat3("uBasis", block.basis)
+            program.setFloat("uLie", if (block.loose) 1f else 0f)
             // The wind across this block, in its own east and north.
             val b = block.basis
             program.setVec3(
@@ -141,7 +143,7 @@ class ScatterRenderer {
 
             val stride = ScatterDraw.INSTANCE_FLOATS * 4
             for (k in 0 until ScatterDraw.KINDS) {
-                val count = block.counts[k]
+                val count = block.shown(k, away)
                 if (count == 0) continue
                 ScatterTints.of(block.world, k).let { program.setVec3("uTint", it[0], it[1], it[2]) }
                 GLES30.glBindVertexArray(kindVao[k])
@@ -149,6 +151,7 @@ class ScatterRenderer {
                 val base = block.offsets[k] * stride
                 GLES30.glVertexAttribPointer(3, 4, GLES30.GL_FLOAT, false, stride, base)
                 GLES30.glVertexAttribPointer(4, 1, GLES30.GL_FLOAT, false, stride, base + 16)
+                GLES30.glVertexAttribPointer(5, 2, GLES30.GL_FLOAT, false, stride, base + 20)
                 GLES30.glDrawElementsInstanced(
                     GLES30.GL_TRIANGLES, kindIndexCount[k], GLES30.GL_UNSIGNED_SHORT, 0, count,
                 )
@@ -181,12 +184,14 @@ class ScatterRenderer {
         for (block in list) {
             if (block.offsets.isEmpty()) continue
             val buffer = blockBuffers[block.key] ?: continue
-            if (buffer.second != block.revision) continue
+            if (buffer.second != block.serial) continue
             bodyRotation.rotate(block.centre, centre)
             if (centre.distanceTo(focus) > reach + block.boundingRadius) continue
+            val away = centre.distanceTo(cameraPos)
             model.setFromTrs(centre, bodyRotation, cameraPos)
             depthProgram.setMat4("uModel", model.m)
             depthProgram.setMat3("uBasis", block.basis)
+            depthProgram.setFloat("uLie", if (block.loose) 1f else 0f)
             val b = block.basis
             depthProgram.setVec3(
                 "uWind",
@@ -196,13 +201,14 @@ class ScatterRenderer {
             )
             val stride = ScatterDraw.INSTANCE_FLOATS * 4
             for (k in 0 until ScatterDraw.KINDS) {
-                val count = block.counts[k]
+                val count = block.shown(k, away)
                 if (count == 0) continue
                 GLES30.glBindVertexArray(kindVao[k])
                 GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, buffer.first)
                 val base = block.offsets[k] * stride
                 GLES30.glVertexAttribPointer(3, 4, GLES30.GL_FLOAT, false, stride, base)
                 GLES30.glVertexAttribPointer(4, 1, GLES30.GL_FLOAT, false, stride, base + 16)
+                GLES30.glVertexAttribPointer(5, 2, GLES30.GL_FLOAT, false, stride, base + 20)
                 GLES30.glDrawElementsInstanced(
                     GLES30.GL_TRIANGLES, kindIndexCount[k], GLES30.GL_UNSIGNED_SHORT, 0, count,
                 )
@@ -233,6 +239,7 @@ class ScatterRenderer {
 
     private companion object {
         const val MAX_UPLOADS_PER_FRAME = 16
-        const val MAX_BLOCKS = 400
+        /** More than are ever in range at once, see [com.rm.apogee.game.ScatterStreamer]. */
+        const val MAX_BLOCKS = 600
     }
 }

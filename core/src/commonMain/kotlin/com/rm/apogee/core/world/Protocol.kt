@@ -779,6 +779,8 @@ sealed interface ClientMessage {
         val choosing: Boolean = false,
         /** The game's password, or blank. */
         val password: String = "",
+        /** [Protocol.RELEASE]. 0 from 0.11.0 and older, which don't send it. */
+        val release: Int = 0,
     ) : ClientMessage
 
     @Serializable
@@ -787,6 +789,12 @@ sealed interface ClientMessage {
 }
 
 object Protocol {
+    /**
+     * This build's release number, the same as in versionCode in app/build.gradle.kts, for telling
+     * which side is older when the protocol is the same. DiscoveredServerTest checks they match.
+     */
+    const val RELEASE = 13
+
     /**
      * Goes up whenever the network format changes in a way older builds can't read. Checked in the
      * handshake alongside the part catalogue hash, which can drift on its own.

@@ -270,8 +270,17 @@ class BuilderSession(
     /** Pixels up the right covered by the open stats card. */
     @Volatile var rightInset = 0f
 
+    /** Pixels along the top and bottom to keep the craft clear of, on a screen too small to draw it behind them. */
+    @Volatile var topInset = 0f
+    @Volatile var bottomInset = 0f
+
     /** The difference between the covered sides as drawn, eased rather than jumping. */
     private var shownInset = 0f
+    private var shownRise = 0f
+
+    /** How much of the view's height the craft has to itself. */
+    private val clearShare: Double
+        get() = (1.0 - (topInset + bottomInset) / viewHeight).coerceIn(LEAST_SHARE, 1.0)
 
     // --- the selected part's actions -------------------------------------------
 
@@ -554,7 +563,7 @@ class BuilderSession(
     fun recentre() {
         pan.setZero()
         val design = builder.design
-        camera.frameFor(floorExtent(design, designCentre(design)))
+        camera.frameFor(floorExtent(design, designCentre(design)) / clearShare)
     }
 
     /** Two fingers moved the view by ([dx], [dy]) pixels, so slide the view target with them. */
@@ -917,12 +926,16 @@ class BuilderSession(
 
         // Frame the craft, not the design origin, so a tall stack stays centred as it grows.
         val centre = designCentre(design)
-        camera.frameAtLeast(floorExtent(design, centre))
+        camera.frameAtLeast(floorExtent(design, centre) / clearShare)
         // Half the difference between the covered strips, so the craft sits centred between the
         // panels. Not while carrying, or the craft would slide out from under the target node.
-        if (c == null) shownInset += (leftInset - rightInset - shownInset) * INSET_EASE
+        if (c == null) {
+            shownInset += (leftInset - rightInset - shownInset) * INSET_EASE
+            shownRise += (bottomInset - topInset - shownRise) * INSET_EASE
+        }
         val metresPerPixel = 2.0 * tan(FOV_Y * 0.5) * camera.distance / viewHeight
         val aside = cameraRotation.rotate(Vec3.unitX(), Vec3()).mulInPlace(-shownInset * 0.5 * metresPerPixel)
+        if (shownRise != 0f) aside.addScaledInPlace(cameraRotation.rotate(Vec3.unitY(), Vec3()), -shownRise * 0.5 * metresPerPixel)
         camera.solve(Vec3().setTo(centre).addInPlace(pan).addInPlace(aside), cameraPosition, cameraRotation)
 
         camera.fixedUp.setTo(design.orientation.up)
@@ -1003,7 +1016,35 @@ class BuilderSession(
                 cameraRotation = cameraRotation.copy(),
                 fovYRadians = FOV_Y,
                 items = items,
+                room = room(design, centre, carrying = c != null),
             )
+        )
+    }
+
+    /** The floor as drawn, metres along the craft's up, eased as parts come and go. NaN before the first. */
+    private var shownFloor = Double.NaN
+    private var floorFor: com.rm.apogee.core.craft.CraftOrientation? = null
+
+    /** The walls and floor round [design], the floor under its lowest part. It stays put while [carrying]. */
+    private fun room(design: CraftDesign, centre: Vec3, carrying: Boolean): com.rm.apogee.render.BuilderRoom {
+        val up = design.orientation.up
+        if (!carrying || shownFloor.isNaN()) {
+            var lowest = Double.MAX_VALUE
+            fun under(placed: com.rm.apogee.core.craft.PlacedPart) {
+                val half = catalog[placed.partId]?.boundsHalfExtents ?: return
+                val own = placed.rotation.inverseRotate(up, Vec3())
+                val reach = kotlin.math.abs(own.x) * half.x + kotlin.math.abs(own.y) * half.y + kotlin.math.abs(own.z) * half.z
+                lowest = minOf(lowest, (placed.position dot up) - reach)
+            }
+            design.parts.forEach(::under)
+            for (piece in builder.loose) piece.placed().forEach(::under)
+            if (lowest == Double.MAX_VALUE) lowest = EMPTY_FLOOR
+            // Stood up or laid down is a different floor, so it doesn't slide there.
+            shownFloor = if (shownFloor.isNaN() || floorFor != design.orientation) lowest else shownFloor + (lowest - shownFloor) * INSET_EASE
+            floorFor = design.orientation
+        }
+        return com.rm.apogee.render.BuilderRoom(
+            up, design.orientation.forward, shownFloor, centre, maxOf(LEAST_FLOOR_REACH, floorExtent(design, centre) * 1.5),
         )
     }
 
@@ -1235,6 +1276,11 @@ class BuilderSession(
 
         /** The share of the way to a new panel inset covered each frame. */
         private const val INSET_EASE = 0.2f
+        private const val LEAST_SHARE = 0.4
+
+        /** The floor with nothing built, in metres, and the least its lit patch reaches. */
+        private const val EMPTY_FLOOR = -2.0
+        private const val LEAST_FLOOR_REACH = 8.0
 
         /** Metres past the craft's reach that the view can be slid. */
         const val PAN_MARGIN = 4.0

@@ -35,4 +35,10 @@ class HudFadeTest {
         hud.touched()
         assertFalse(hud.fade.idle(System.nanoTime()))
     }
+
+    @Test
+    fun `faded controls stay findable and never get brighter than they're set to`() {
+        assertTrue(HudFade.faded(1f) in 0.35f..0.5f)
+        for (percent in 30..100) assertTrue(HudFade.faded(percent / 100f) in 0.25f..percent / 100f)
+    }
 }

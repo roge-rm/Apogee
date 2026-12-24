@@ -90,6 +90,7 @@ fun main(): Unit = runBlocking {
                 players = server.playerCount,
                 protocolVersion = Protocol.VERSION,
                 catalogHash = catalog.contentHash,
+                release = Protocol.RELEASE,
             )
         }
         log.info("Announcing on the local network")

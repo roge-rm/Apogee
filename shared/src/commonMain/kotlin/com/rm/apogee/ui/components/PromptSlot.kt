@@ -180,7 +180,7 @@ private fun WarpVotePrompt(vote: com.rm.apogee.core.world.WarpVote, me: String, 
     Column(
         Modifier
             .clip(RoundedCornerShape(Dimens.CornerPanel))
-            .background(Color.Black.alpha(0.6f))
+            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),

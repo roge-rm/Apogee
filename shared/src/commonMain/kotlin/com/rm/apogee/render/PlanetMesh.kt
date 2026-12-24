@@ -50,6 +50,7 @@ object PlanetMesh {
         val spheres = FloatArray(count * 4)
         var lowest = Double.MAX_VALUE; var highest = 0.0
         var patch = 0; var i = 0
+        val tones = if (blend) GroundTones(field) else null
         for (face in 0 until 6) for (row in 0 until n) for (column in 0 until n) {
             val chunk = TerrainChunk.geometry(field, ChunkKey(face, level, column, row))
             val from = chunk.vertices!!
@@ -64,7 +65,7 @@ object PlanetMesh {
                 val r = if (from[s + 9] >= 0.5f) 1.0 else sqrt(x * x + y * y + z * z) / bodyRadius
                 lowest = minOf(lowest, r); highest = maxOf(highest, r)
                 val land = from[s + 9] < 0.5f || from[s + 9] >= TerrainChunk.LAND_FACETS
-                if (blend && land) blended(field, chunk.key, v % TerrainChunk.SIDE, v / TerrainChunk.SIDE, vertices, o + 6)
+                if (tones != null && land) blended(field, tones, chunk.key, v % TerrainChunk.SIDE, v / TerrainChunk.SIDE, vertices, o + 6)
             }
             for (q in 0 until TerrainChunk.CELLS) for (p in 0 until TerrainChunk.CELLS) {
                 // As in [TerrainChunk.indices], each corner colouring its own triangle.
@@ -139,13 +140,14 @@ object PlanetMesh {
      * [o]. Sea in the cell is left out, since the shader colours the sea itself, and with no ground
      * but the point itself [out] keeps its colour.
      */
-    private fun blended(field: Terrain, square: ChunkKey, p: Int, q: Int, out: FloatArray, o: Int) {
+    private fun blended(field: Terrain, tones: GroundTones, square: ChunkKey, p: Int, q: Int, out: FloatArray, o: Int) {
         val cells = TerrainChunk.CELLS shl square.level
         val column = square.i * TerrainChunk.CELLS + p
         val row = square.j * TerrainChunk.CELLS + q
         val key = (square.face * 1_009 + row) * 7_919 + column
         val sample = FloatArray(3)
         val at = Vec3()
+        val metres = TerrainChunk.size(field.bodyRadius, square.level) / TerrainChunk.CELLS / BLEND
         var r = 0f; var g = 0f; var b = 0f; var n = 0
         for (i in 0 until BLEND) for (j in 0 until BLEND) {
             CubeSphere.direction(
@@ -154,7 +156,9 @@ object PlanetMesh {
             )
             val elevation = field.elevation(at)
             if (field.hasOcean && elevation < 0.0) continue
-            TerrainPalette.colour(field.groundMaterial(at, elevation, 0.0), elevation, key * BLEND * BLEND + i * BLEND + j, sample, 0, field.world)
+            val jitterKey = key * BLEND * BLEND + i * BLEND + j
+            if (!tones.colour(at, elevation, 0.0, metres, jitterKey, sample, 0))
+                TerrainPalette.colour(field.groundMaterial(at, elevation, 0.0), elevation, jitterKey, sample, 0, field.world)
             r += sample[0]; g += sample[1]; b += sample[2]; n++
         }
         if (n == 0) return

@@ -8,12 +8,14 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,7 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -77,6 +82,8 @@ fun SlidePanel(
     Box(modifier.onGloballyPositioned { left = it.positionInWindow().x }) {
         Box(
             Modifier
+                // Out of the way, a controller passes over it too.
+                .focusProperties { canFocus = shown }
                 .onSizeChanged { width = it.width }
                 .graphicsLayer {
                     translationX = -slide * (width + 40f)
@@ -118,9 +125,10 @@ fun StatsChip(stats: CraftStats, onOpen: () -> Unit, modifier: Modifier = Modifi
         color = Color.Black.alpha(ApogeeAlpha.SCRIM),
         modifier = modifier,
     ) {
-        Row(
+        // Onto a second line where it's narrow.
+        FlowRow(
             Modifier.clickable(onClick = onOpen).padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val dot = when {
                 stats.problems.isNotEmpty() -> ApogeeColors.Danger
@@ -154,7 +162,10 @@ fun HeldChip(title: String, picture: ImageBitmap?, onDrop: () -> Unit, modifier:
         Row(Modifier.padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             if (picture != null) Image(picture, contentDescription = null, modifier = Modifier.size(28.dp))
             Spacer(Modifier.width(6.dp))
-            Text(title, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1)
+            Text(
+                title, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+            )
             Icon(
                 Icons.Filled.Close,
                 contentDescription = "Put it down",
@@ -181,16 +192,21 @@ fun PartActionBar(
     onClose: () -> Unit,
     onGroup: () -> Unit = {},
     onSaveAssembly: () -> Unit = {},
+    /** The clear space on a small screen, in pixels, to stay in. Null for the whole screen. */
+    within: Rect? = null,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val gap = with(LocalDensity.current) { 44.dp.toPx() }
     val margin = with(LocalDensity.current) { 8.dp.toPx() }
     // Below the part, clear of the finger, or above where below would hit the launch button.
-    val bottomLimit = screen.height - with(LocalDensity.current) { 150.dp.toPx() }
+    val bottomLimit = within?.bottom ?: (screen.height - with(LocalDensity.current) { 150.dp.toPx() })
+    val topLimit = within?.top ?: (margin * 8)
+    val left = within?.left ?: margin
+    val right = within?.right ?: (screen.width - margin)
     val below = anchor.y + gap
     val y = (if (below + size.height <= bottomLimit) below else anchor.y - gap - size.height)
-        .coerceIn(margin * 8, (bottomLimit - size.height).coerceAtLeast(margin * 8))
-    val x = (anchor.x - size.width / 2f).coerceIn(margin, (screen.width - size.width - margin).coerceAtLeast(margin))
+        .coerceIn(topLimit, (bottomLimit - size.height).coerceAtLeast(topLimit))
+    val x = (anchor.x - size.width / 2f).coerceIn(left, (right - size.width).coerceAtLeast(left))
     Surface(
         shape = RoundedCornerShape(Dimens.CornerSmall),
         color = Color.Black.alpha(0.82f),
@@ -198,15 +214,7 @@ fun PartActionBar(
             .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
             .onSizeChanged { size = it },
     ) {
-        androidx.compose.foundation.layout.Column {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-            Text(
-                selection.title,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.alpha(ApogeeAlpha.SUBTITLE),
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 6.dp).width(84.dp),
-            )
+        val actions: @Composable () -> Unit = {
             if (!selection.root) {
                 Action(if (selection.count > 1) "DELETE ${selection.count}" else "DELETE", ApogeeColors.Danger, onDelete)
             }
@@ -215,6 +223,14 @@ fun PartActionBar(
                 Action("TURN", ApogeeColors.Accent, onTurn)
             }
             if (selection.stageable) Action(if (selection.stage >= 0) "S${selection.stage}" else "STAGE", ApogeeColors.Prograde, onStage)
+        }
+        val more: @Composable () -> Unit = {
+            if (selection.groupable) {
+                Action(if (selection.group > 0) "GROUP ${selection.group}" else "NO GROUP", if (selection.group > 0) ApogeeColors.Prograde else Color.White.alpha(ApogeeAlpha.SECONDARY), onGroup)
+            }
+            Action("SAVE ASSEMBLY", ApogeeColors.Accent, onSaveAssembly)
+        }
+        val close: @Composable () -> Unit = {
             Icon(
                 Icons.Filled.Close,
                 contentDescription = "Done",
@@ -222,11 +238,35 @@ fun PartActionBar(
                 modifier = Modifier.clip(CircleShape).clickable(onClick = onClose).padding(8.dp).size(16.dp),
             )
         }
-        if (!selection.loose) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 94.dp, end = 4.dp, bottom = 2.dp)) {
-            if (selection.groupable) {
-                Action(if (selection.group > 0) "GROUP ${selection.group}" else "NO GROUP", if (selection.group > 0) ApogeeColors.Prograde else Color.White.alpha(ApogeeAlpha.SECONDARY), onGroup)
+        if (within != null) {
+            FlowRow(
+                Modifier.widthIn(max = with(LocalDensity.current) { within.width.toDp() }).padding(horizontal = 4.dp, vertical = 2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    selection.title,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.alpha(ApogeeAlpha.SUBTITLE),
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                )
+                actions()
+                if (!selection.loose) more()
+                close()
             }
-            Action("SAVE ASSEMBLY", ApogeeColors.Accent, onSaveAssembly)
+        } else androidx.compose.foundation.layout.Column {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+            Text(
+                selection.title,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.alpha(ApogeeAlpha.SUBTITLE),
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 6.dp).width(84.dp),
+            )
+            actions()
+            close()
+        }
+        if (!selection.loose) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 94.dp, end = 4.dp, bottom = 2.dp)) {
+            more()
         }
         }
     }

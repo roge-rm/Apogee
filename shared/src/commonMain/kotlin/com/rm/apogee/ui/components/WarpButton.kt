@@ -40,6 +40,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 
 /**
  * Time. Tap to pause or resume, hold for warp rates. While warped, a tap returns to real time. It
@@ -65,8 +66,8 @@ fun WarpButton(
         Surface(
             shape = CircleShape,
             color = when {
-                paused -> ApogeeColors.Caution.alpha(0.35f)
-                warped -> ApogeeColors.Accent.alpha(0.35f)
+                paused -> ApogeeColors.Caution.alpha(0.35f).overDark(ApogeeAlpha.SCRIM)
+                warped -> ApogeeColors.Accent.alpha(0.35f).overDark(ApogeeAlpha.SCRIM)
                 else -> MaterialTheme.colorScheme.secondaryContainer
             },
             modifier = Modifier.size(size),

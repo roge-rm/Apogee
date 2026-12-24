@@ -586,6 +586,13 @@ class TerrainField(
     override fun groundMaterial(direction: Vec3, elevation: Double, slope: Double): SurfaceMaterial =
         materialOf(direction, elevation, slope, paved = false)
 
+    override fun look(direction: Vec3, elevation: Double, slope: Double, cell: Double, out: GroundLook): Boolean {
+        val luna = luna ?: return false
+        val l = sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z)
+        luna.look(direction.x / l, direction.y / l, direction.z / l, slope, cell, out)
+        return true
+    }
+
     private fun materialOf(direction: Vec3, elevation: Double, slope: Double, paved: Boolean): SurfaceMaterial {
         val length = sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z)
         val nx = direction.x / length; val ny = direction.y / length; val nz = direction.z / length

@@ -81,12 +81,14 @@ object TerrainPalette {
             SurfaceMaterial.VENT_ICE -> { r = 0.70f; g = 0.84f; b = 0.95f }
             SurfaceMaterial.SALT -> { r = 0.80f; g = 0.78f; b = 0.72f }
         }
-        // +-6% brightness per vertex, hashed so it's the same every build.
-        val jitter = 0.94f + 0.12f * Noise.hash(JITTER_SEED, jitterKey, 0, 0).toFloat()
+        val jitter = jitter(jitterKey)
         out[offset] = r * jitter
         out[offset + 1] = g * jitter
         out[offset + 2] = b * jitter
     }
+
+    /** +-6% brightness per vertex, hashed so it's the same every build. */
+    fun jitter(key: Int): Float = 0.94f + 0.12f * Noise.hash(JITTER_SEED, key, 0, 0).toFloat()
 
     /** The bed under the water's edge: sand, or a methane sea's dark grains. Also farShoreBed in [Shaders]. */
     fun shoreBed(world: String): FloatArray = if (world == "aurantia") METHANE_SHORE else SAND_SHORE

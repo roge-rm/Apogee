@@ -258,8 +258,12 @@ object TerrainChunk {
             return (1.0 - kotlin.math.abs(cosine)).coerceIn(0.0, 1.0)
         }
 
+        val cellMetres = size(radius, key.level) / CELLS
+        val tones = GroundTones(terrain)
+        // A world with its own tones fades out what's smaller than a cell by itself.
+        val toned = terrain.look(direction, 0.0, 0.0, cellMetres, tones.look)
         // Every point's ground first where the cells are coarse, so a point can go by its neighbours'.
-        val grounds = if (coarse) Array(count) { index ->
+        val grounds = if (coarse && !toned) Array(count) { index ->
             direction.setTo(dx[index], dy[index], dz[index])
             val inner = index % bordered in 1..SIDE && index / bordered in 1..SIDE
             // The bed under deep water never shows.
@@ -316,13 +320,13 @@ object TerrainChunk {
             val height = heights[index]
             // The land's own colour, sea floor included. Paving is drawn over it (see Paving).
             val from = coast?.ground?.get(index) ?: index
-            val material = if (coarse) common(index) else {
-                direction.setTo(dx[index], dy[index], dz[index])
-                terrain.groundMaterial(direction, height, slopeAt(index))
-            }
+            direction.setTo(dx[index], dy[index], dz[index])
             // Keyed on the global grid position, so shared vertices get the same jitter.
             val jitterKey = jitterKeyFor(key, p, q)
-            TerrainPalette.colour(material, heights[from], jitterKey, vertices, base + 6, terrain.world)
+            if (!toned || !tones.colour(direction, height, slopeAt(index), cellMetres, jitterKey, vertices, base + 6)) {
+                val material = if (coarse) common(index) else terrain.groundMaterial(direction, height, slopeAt(index))
+                TerrainPalette.colour(material, heights[from], jitterKey, vertices, base + 6, terrain.world)
+            }
             val landFacets = if (coast != null && wet) coast.landFacets(index, p, q) else 0
             // A shore point with no land to colour takes the bed's colour instead.
             if (coast?.moved(index) == true && landFacets == 0) TerrainPalette.shoreBed(terrain.world).copyInto(vertices, base + 6)

@@ -150,6 +150,14 @@ internal object Landforms {
         return height * profile * profile * patch
     }
 
+    /** Where in a dune of [dunes] the point is: 0 in the trough to 1 at the crest, up the windward side and down the lee. */
+    fun duneCrest(seed: Int, x: Double, y: Double, z: Double, wx: Double, wy: Double, wz: Double, wavelength: Double): Double {
+        val bend = fbm(seed, x, y, z, 1.0 / (wavelength * 8), 2) * wavelength * 1.5
+        val along = (x * wx + y * wy + z * wz + bend) / wavelength
+        val phase = along - floor(along)
+        return if (phase < 0.8) phase / 0.8 else (1.0 - phase) / 0.2
+    }
+
     /**
      * Double ridges along great circles, like the cracks on an icy moon: [count] arcs from [seed],
      * each a pair of low ridges [width] across with a trough between. Puts how close the nearest
@@ -330,6 +338,65 @@ internal class Craters(private val seed: Int, private val radius: Double, privat
         return false
     }
 
+    /**
+     * The rims, floors, fresh rubble and rays at the point, for [Terrain.look]. The craters round a
+     * lattice cell are kept in [out], since the next point drawn is nearly always in the same one.
+     */
+    fun look(px: Double, py: Double, pz: Double, keep: Double, cell: Double, out: GroundLook, rays: Boolean = false) {
+        for (c in classes.indices) {
+            val cls = classes[c]
+            if (cls.maxRadius < cell * 1.2) break
+            val near = out.near[c]
+            gather(px, py, pz, c, near)
+            val list = near.list
+            for (k in 0 until near.count) {
+                val o = k * GroundLook.Near.EACH
+                val drawn = list[o + 5]
+                if (drawn > cls.chance * keep) continue
+                val dx = px - list[o]; val dy = py - list[o + 1]; val dz = pz - list[o + 2]
+                val r = list[o + 3]; val age = list[o + 4]
+                val square = dx * dx + dy * dy + dz * dz
+                val rayed = rays && c <= 1 && age >= RAYED_AGE
+                val reach = r * (if (rayed) RAY_REACH else EJECTA_REACH)
+                if (square >= reach * reach) continue
+                val d = sqrt(square)
+                val x01 = d / r
+                val kept = Landforms.smooth((cls.chance * keep - drawn) / (cls.chance * KEEP_FADE))
+                val seen = kept * GroundLook.shows(r, cell)
+                if (seen > 0.0 && x01 < EJECTA_REACH) look(x01, age, seen, out)
+                if (rayed && x01 > 1.0) {
+                    val ray = ray(seed + 31 + c, dx / d, dy / d, dz / d, 0.58 + 0.06 * (x01 - 1.15), d, cell)
+                    out.ray = maxOf(out.ray, ray * Landforms.smooth((x01 - 1.0) / 0.2) * Landforms.smooth((RAY_REACH - x01) / 0.8))
+                }
+            }
+        }
+    }
+
+    /** The craters of class [c] in the lattice cells round the point, as [forEach] places them, into [near]. */
+    private fun gather(px: Double, py: Double, pz: Double, c: Int, near: GroundLook.Near) {
+        val cls = classes[c]
+        val cell = cls.cell
+        val cx = floor(px / cell).toInt(); val cy = floor(py / cell).toInt(); val cz = floor(pz / cell).toInt()
+        if (near.holds(this, cx, cy, cz)) return
+        near.set(this, cx, cy, cz)
+        val s = seed + c * 977
+        for (i in -1..1) for (j in -1..1) for (k in -1..1) {
+            val x = cx + i; val y = cy + j; val z = cz + k
+            val drawn = Noise.hash(s, x, y, z)
+            if (drawn > cls.chance) continue
+            val vx = (x + Noise.hash(s + 1, x, y, z)) * cell
+            val vy = (y + Noise.hash(s + 2, x, y, z)) * cell
+            val vz = (z + Noise.hash(s + 3, x, y, z)) * cell
+            val vl = sqrt(vx * vx + vy * vy + vz * vz)
+            if (abs(vl - radius) > cell * 0.4) continue
+            near.add(
+                vx / vl * radius, vy / vl * radius, vz / vl * radius,
+                cls.minRadius + (cls.maxRadius - cls.minRadius) * Noise.hash(s + 4, x, y, z),
+                0.35 + 0.65 * Noise.hash(s + 5, x, y, z), drawn,
+            )
+        }
+    }
+
     private inline fun forEach(px: Double, py: Double, pz: Double, c: Int, keep: Double, action: (Double, Double, Double) -> Unit) =
         forEach(px, py, pz, c, keep, EJECTA_REACH) { x01, r, age, _, _, _, _ -> action(x01, r, age) }
 
@@ -375,6 +442,9 @@ internal class Craters(private val seed: Int, private val radius: Double, privat
         /** How much of a crater class's chance its craters fade across as [height]'s keep changes. */
         const val KEEP_FADE = 0.15
 
+        /** How far a crater's rays run, in its radii. */
+        private const val RAY_REACH = 4.5
+
         /** Only craters younger than this, by their 0.35..1 age, still show rays. */
         const val RAYED_AGE = 0.92
 
@@ -396,6 +466,27 @@ internal class Craters(private val seed: Int, private val radius: Double, privat
             val h = rim * (0.6 * exp(-e * e) + 0.4 / (1.0 + 4.0 * (x - 1.0) * (x - 1.0)))
             if (x < 1.4) return h
             return h * Noise.smoothstep(((EJECTA_REACH - x) / (EJECTA_REACH - 1.4)).coerceIn(0.0, 1.0))
+        }
+
+        /** Adds what a crater [x] radii away shows to [out], as much as [seen]. Fresh ones show most. */
+        fun look(x: Double, age: Double, seen: Double, out: GroundLook) {
+            val young = Landforms.smooth((age - 0.7) / 0.2)
+            val rim = if (x < 1.0) Landforms.smooth((x - 0.72) / 0.22) else 1.0 - Landforms.smooth((x - 1.0) / 0.5)
+            out.rim = maxOf(out.rim, seen * rim * (0.35 + 0.65 * young))
+            out.floor = maxOf(out.floor, seen * (1.0 - Landforms.smooth((x - 0.4) / 0.35)))
+            out.rubble = maxOf(out.rubble, seen * young * (if (x < 1.0) rim else 1.0 - Landforms.smooth((x - 1.0) / 1.2)))
+        }
+
+        /**
+         * How bright a crater's rays are out along unit way ([ux], [uy], [uz]), [away] metres off:
+         * fine streaks where their noise is over [edge], in a few broad ones that show from orbit.
+         */
+        fun ray(seed: Int, ux: Double, uy: Double, uz: Double, edge: Double, away: Double, cell: Double): Double {
+            val streak = abs(Noise.simplex(seed, ux * 30.0, uy * 30.0, uz * 30.0))
+            val fine = Landforms.smooth((streak - edge + 0.1) / 0.2)
+            val even = Landforms.smooth((1.1 - edge) / 0.6) * 0.55
+            val broad = GroundLook.shows(away / 6.0, cell) * Noise.simplex(seed + 7, ux * 4.0, uy * 4.0, uz * 4.0)
+            return ((even + (fine - even) * GroundLook.shows(away / 40.0, cell)) * (1.0 + 1.1 * broad)).coerceIn(0.0, 1.0)
         }
 
         /** Luna's crater classes scaled to a world of [radius]. */
@@ -422,6 +513,9 @@ internal interface WorldLand {
 
     /** The close-up relief over [base], the [height] there, in metres: what you drive on. */
     fun detail(nx: Double, ny: Double, nz: Double, base: Double): Double = 0.0
+
+    /** See [Terrain.look]. */
+    fun look(nx: Double, ny: Double, nz: Double, elevation: Double, slope: Double, cell: Double, out: GroundLook): Boolean = false
 }
 
 /**
@@ -481,5 +575,10 @@ class WorldField internal constructor(
         val nx = direction.x / l; val ny = direction.y / l; val nz = direction.z / l
         if (seabed != null && elevation < -Seabed.SEA_EDGE) return seabed.material(nx, ny, nz, elevation, slope)
         return land.material(nx, ny, nz, elevation, slope)
+    }
+
+    override fun look(direction: Vec3, elevation: Double, slope: Double, cell: Double, out: GroundLook): Boolean {
+        val l = sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z)
+        return land.look(direction.x / l, direction.y / l, direction.z / l, elevation, slope, cell, out)
     }
 }

@@ -85,6 +85,8 @@ class ScatterBlock(
     val sizes: FloatArray,
     /** Rotation around the local vertical, in radians. For drawing only. */
     val yaws: FloatArray,
+    /** The ground's unit normal under each, body-fixed, x, y and z in turn. For drawing only. */
+    val normals: FloatArray,
 ) {
     val count: Int get() = ids.size
     @Volatile var lastUsed: Long = 0L
@@ -96,7 +98,7 @@ class ScatterBlock(
  * machine grows the same forest. It samples only the points it needs, so placing out to draw
  * distance is cheap.
  */
-class ScatterField(private val terrain: Terrain) {
+class ScatterField(val terrain: Terrain) {
 
     /** Whose ground it is. */
     val world: String get() = terrain.world
@@ -140,6 +142,7 @@ class ScatterField(private val terrain: Terrain) {
         val kinds = ByteArray(CELLS * CELLS)
         val xs = DoubleArray(CELLS * CELLS); val ys = DoubleArray(CELLS * CELLS); val zs = DoubleArray(CELLS * CELLS)
         val sizes = FloatArray(CELLS * CELLS); val yaws = FloatArray(CELLS * CELLS)
+        val normals = FloatArray(CELLS * CELLS * 3)
         var n = 0
         val radius = terrain.bodyRadius
         val d = Vec3(); val e = Vec3(); val f = Vec3()
@@ -180,12 +183,19 @@ class ScatterField(private val terrain: Terrain) {
             val r = radius + h
             xs[n] = d.x * r; ys[n] = d.y * r; zs[n] = d.z * r
             sizes[n] = (0.7 + 0.7 * Noise.hash(SEED + 3, face * 7919 + ci, i * 104729 + cj, j)).toFloat()
+            // From the same two samples as the slope.
+            e.mulInPlace(r + dhx).addScaledInPlace(d, -r)
+            f.mulInPlace(r + dhy).addScaledInPlace(d, -r)
+            e.crossInPlace(f).normalizeInPlace()
+            if ((e dot d) < 0.0) e.mulInPlace(-1.0)
+            normals[n * 3] = e.x.toFloat(); normals[n * 3 + 1] = e.y.toFloat(); normals[n * 3 + 2] = e.z.toFloat()
             yaws[n] = (Noise.hash(SEED + 4, face * 7919 + ci, i * 104729 + cj, j) * Math.PI * 2.0).toFloat()
             n++
         }
         return ScatterBlock(
             face, i, j, ids.copyOf(n), kinds.copyOf(n),
             xs.copyOf(n), ys.copyOf(n), zs.copyOf(n), sizes.copyOf(n), yaws.copyOf(n),
+            normals.copyOf(n * 3),
         )
     }
 

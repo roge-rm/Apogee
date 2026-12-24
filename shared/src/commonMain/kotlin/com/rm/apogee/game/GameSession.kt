@@ -317,8 +317,7 @@ class GameSession private constructor(
 
     private var lastRenderTime = 0.0
 
-    /** How far a design reaches from its centre of mass, in metres, cached per design. */
-    private val radii = com.rm.apogee.platform.identityMapOf<CraftDesign, Double>()
+    private val designRadii = DesignRadii(catalog)
 
     /** The pilot's part in [design]: its crewed command part, else a probe core. -1 for neither. */
     private fun seatOf(design: CraftDesign): Int = seats.getOrPut(design) {
@@ -330,10 +329,6 @@ class GameSession private constructor(
 
     /** The flown craft's part the cockpit camera sits inside, left undrawn, or -1. */
     @Volatile private var cockpitPart = -1
-
-    private fun designRadius(design: CraftDesign, centreOfMass: Vec3): Double = radii.getOrPut(design) {
-        design.parts.maxOfOrNull { it.position.distanceTo(centreOfMass) + 0.8 } ?: 1.0
-    }
 
     /** Smoke, dust, spray, flames, rain and lightning. */
     private var effects: Effects? = null
@@ -391,6 +386,7 @@ class GameSession private constructor(
      * thread has judged the device.
      */
     private var scatterStreamer: ScatterStreamer? = null
+    private val stoneClearings = StoneClearings()
 
     private var terrainBuilderSource: com.rm.apogee.render.TerrainSource? = null
 
@@ -2021,12 +2017,12 @@ class GameSession private constructor(
             // Much smaller than it was, with the rest smashed or torn away, so come in to see
             // what's left.
             if (!wrecked && focus.design.parts.size < framedParts && framedFor == focusId) {
-                camera.frameShrunk(designRadius(focus.design, designCentreOfMass(focus.design)))
+                camera.frameShrunk(designRadii.of(focus.design))
             }
             // Taken up afresh, stand back far enough to see all of it (a Flat Top is 160 m long).
             // For a person, come in.
             if (!wrecked && framedFor != focusId) {
-                val radius = designRadius(focus.design, designCentreOfMass(focus.design))
+                val radius = designRadii.of(focus.design)
                 if (focus.design.parts.singleOrNull()?.partId == World.SUIT_PART) camera.frameFor(radius) else camera.frameAtLeast(radius)
             }
             if (!wrecked) { framedParts = focus.design.parts.size; framedFor = focusId }
@@ -2194,7 +2190,7 @@ class GameSession private constructor(
                 client.felledScatter,
                 client.felledRevision,
                 terrainScope,
-            )
+            ) { stoneClearings.around(attractor, bodyFixedCamera, client.vessels) { designRadii.of(it.design) } }
         }
 
         lap(2)
@@ -2433,7 +2429,7 @@ class GameSession private constructor(
             if (hit.vessel != focusId || mapMode) continue
             val top = attractor.toBodyFixed(focusDrawn, bodyRotation, Vec3())
             val up = Vec3().setTo(top).normalizeInPlace()
-            top.addScaledInPlace(up, designRadius(focus.design, designCentreOfMass(focus.design)).coerceAtMost(30.0))
+            top.addScaledInPlace(up, designRadii.of(focus.design).coerceAtMost(30.0))
             fx.struck(top, hit.strikeId, focusDrawn.distanceTo(cameraPosition), renderTime, own = true)
             struck++
         }
@@ -2475,7 +2471,7 @@ class GameSession private constructor(
         // A tsunami's sea round the camera, for the flat water past the waves.
         val tsunamiField = if (mapMode || attractor.ocean == null) null else cloudScene?.takeIf { it.body === attractor }?.tsunamis?.field
         // Shadows around the craft, out to three times its size, within reason.
-        val shadowReach = (designRadius(focus.design, designCentreOfMass(focus.design)) * 3.0).coerceIn(40.0, 300.0)
+        val shadowReach = (designRadii.of(focus.design) * 3.0).coerceIn(40.0, 300.0)
 
         // The game ended while this was being built.
         if (stopped) return
@@ -5587,7 +5583,7 @@ class GameSession private constructor(
                 }
             }
             effects?.aero(
-                position, throughAir, designRadius(design, centreOfMass), attractor, bodyRotation,
+                position, throughAir, designRadii.of(design), attractor, bodyRotation,
                 animationDt, lastRenderTime, vessel.id.toInt(), out, nose, girth, back.takeIf { it.lengthSq > 0.5 },
                 aeroParts,
             )
@@ -5846,17 +5842,7 @@ class GameSession private constructor(
         return state?.centreOfMass?.copy() ?: designCentreOfMass(design)
     }
 
-    private fun designCentreOfMass(design: CraftDesign): Vec3 {
-        val centre = Vec3.zero()
-        var total = 0.0
-        for (placed in design.parts) {
-            val def = catalog[placed.partId] ?: continue
-            val mass = def.wetMass
-            centre.addScaledInPlace(placed.position, mass)
-            total += mass
-        }
-        return if (total > 0.0) centre.mulInPlace(1.0 / total) else centre
-    }
+    private fun designCentreOfMass(design: CraftDesign): Vec3 = designRadii.centreOfMass(design)
 
 
 

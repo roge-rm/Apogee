@@ -37,4 +37,22 @@ class FarGlobeTest {
         val storm = all.count { (r, g, b) -> r > 0.7f && g < 0.5f && b < 0.4f }
         assertTrue("its storm: $storm vertices", storm > 0)
     }
+
+    /** Averaged over each cell, a globe is the same from several threads at once and leaves little to clean up. */
+    @Test
+    fun `a blended globe is cheap to build and safe on several threads`() {
+        val body = system.body("luna")
+        fun globe(blend: Boolean) = PlanetMesh.buildGlobe(body.terrain, body.radius, 48, "luna", blend)
+        val alone = globe(true)
+        val threads = com.sun.management.ThreadMXBean::class.java.cast(java.lang.management.ManagementFactory.getThreadMXBean())
+        val id = Thread.currentThread().id
+        fun cost(blend: Boolean): Long { val from = threads.getThreadAllocatedBytes(id); globe(blend); return threads.getThreadAllocatedBytes(id) - from }
+        val plain = (0 until 3).minOf { cost(false) }
+        val extra = (0 until 3).minOf { cost(true) } - plain
+        val vertices = alone.vertices.size / TerrainChunk.STRIDE_FLOATS
+        println("GLOBE plain ${plain / 1024} KB, blending adds ${extra / 1024} KB over $vertices vertices")
+        assertTrue("$extra bytes more over $vertices vertices", extra < vertices * 1_000L)
+        val built = (0 until 4).map { java.util.concurrent.CompletableFuture.supplyAsync { globe(true) } }.map { it.get() }
+        for (other in built) assertTrue(alone.vertices.contentEquals(other.vertices))
+    }
 }

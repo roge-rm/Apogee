@@ -14,6 +14,8 @@ data class ServerBeacon(
     val locked: Boolean = false,
     /** Made up for each game announced, so one heard on two networks is listed once. */
     val hostId: String = "",
+    /** [com.rm.apogee.core.world.Protocol.RELEASE]. 0 from 0.11.0 and older, which don't send it. */
+    val release: Int = 0,
 ) {
     /** Filled in by the listener from where the packet came from. */
     @kotlinx.serialization.Transient

@@ -111,6 +111,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.overDark
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.System
 import com.rm.apogee.platform.format
@@ -375,7 +376,7 @@ fun FlightScreen(
             }
         }
         val faded by animateFloatAsState(
-            targetValue = if (idle) controlOpacity * HudFade.FADED else controlOpacity,
+            targetValue = if (idle) HudFade.faded(controlOpacity) else controlOpacity,
             animationSpec = tween(if (idle) Dimens.MOTION_FADE_MS else FADE_BACK_MS),
             label = "hud fade",
         )
@@ -437,7 +438,7 @@ fun FlightScreen(
                     modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.MAP).size(Dimens.HudIconSize),
                     colors = if (hud.mapMode) {
                         IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = ApogeeColors.Accent.alpha(0.35f),
+                            containerColor = ApogeeColors.Accent.alpha(0.35f).overDark(ApogeeAlpha.SCRIM),
                             contentColor = ApogeeColors.Accent,
                         )
                     } else {
@@ -496,7 +497,10 @@ fun FlightScreen(
                         color = Color.White.alpha(ApogeeAlpha.SECONDARY),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = minOf(160.dp, nameRoom)),
+                        modifier = Modifier.widthIn(max = minOf(160.dp, nameRoom))
+                            .clip(RoundedCornerShape(Dimens.CornerTight))
+                            .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -734,7 +738,8 @@ private fun ThrottleControl(
     val throttle = hud.throttle
     // Out of touch, it doesn't move anything, so it's shown faded.
     Column(
-        Modifier.testTag(HUD_THROTTLE).pointedAt(com.rm.apogee.game.tutorial.Control.THROTTLE).alpha(if (hud.power?.outOfTouch != null) OUT_OF_TOUCH_ALPHA else 1f),
+        Modifier.testTag(HUD_THROTTLE).pointedAt(com.rm.apogee.game.tutorial.Control.THROTTLE).alpha(if (hud.power?.outOfTouch != null) OUT_OF_TOUCH_ALPHA else 1f)
+            .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), RoundedCornerShape(Dimens.CornerPanel)),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -946,7 +951,7 @@ private fun StickModeChip(
     Row(
         Modifier
             .clip(RoundedCornerShape(Dimens.CornerActionBar))
-            .background(Color.White.alpha(ApogeeAlpha.CONTROL_FILL)),
+            .background(Color.White.alpha(ApogeeAlpha.CONTROL_FILL).overDark()),
     ) {
         val choices = buildList {
             add("NOSE"); add("SCREEN")
@@ -1005,7 +1010,7 @@ private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: (
             color = Color.Black.alpha(ApogeeAlpha.SCRIM_HEAVY),
         ) {
             Column(
-                Modifier.padding(24.dp),
+                Modifier.widthIn(max = Dimens.MenuContentMaxWidth + 48.dp).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -1016,8 +1021,9 @@ private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: (
                 Spacer(Modifier.height(8.dp))
                 Text(
                     message,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.alpha(ApogeeAlpha.BODY),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 Spacer(Modifier.height(16.dp))
                 if (onPassword != null) {

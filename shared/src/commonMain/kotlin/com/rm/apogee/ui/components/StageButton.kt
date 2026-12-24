@@ -81,6 +81,9 @@ fun RoundStageButton(
     ) {
         Canvas(Modifier.fillMaxSize()) {
             drawCircle(ApogeeColors.Accent.alpha(0.88f))
+            // A thin dark edge, to stand out from pale ground.
+            val edge = 1.5.dp.toPx()
+            drawCircle(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), (this.size.minDimension - edge) / 2f, style = Stroke(edge))
             if (hold > 0f) {
                 val top = this.size.height * (1f - hold.coerceIn(0f, 1f))
                 clipRect(top = top) { drawCircle(Color.White.alpha(0.55f)) }

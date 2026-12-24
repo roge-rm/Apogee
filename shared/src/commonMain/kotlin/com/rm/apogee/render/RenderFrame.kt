@@ -182,12 +182,20 @@ class RenderFrame(
      * another craft or camera. 0 is always drawn as it is, the moment it's out.
      */
     val blendRun: Long = 0L,
+    /** The room round the craft in the builder, or null for none. */
+    val room: BuilderRoom? = null,
 ) {
     companion object {
         /** The far pass's usual reach: a planet and its moons. */
         const val FAR_REACH = 1.0e8
     }
 }
+
+/**
+ * The builder's walls and floor, in design space: [up] and [ahead] are the way the craft sits, the
+ * floor is [floor] metres along [up], and its lit patch is round [centre], [reach] metres across.
+ */
+class BuilderRoom(val up: Vec3, val ahead: Vec3, val floor: Double, val centre: Vec3, val reach: Double)
 
 /**
  * A polyline in the attractor's frame, like an orbit or a marker cross. Points are absolute; the

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 
 /** Apogee's palette. Reference these, never copy them. */
 object ApogeeColors {
@@ -80,11 +81,17 @@ object ApogeeAlpha {
     /** Light scrim: passing readouts that mustn't hide the scene. */
     const val SCRIM_LIGHT = 0.45f
 
-    /** Standard scrim: HUD panels. */
-    const val SCRIM = 0.65f
+    /** Standard scrim: HUD panels. Dark enough to read coloured text over ice and snow. */
+    const val SCRIM = 0.76f
+
+    /** The dark under a control that's only a pale wash, so it shows over pale ground. */
+    const val CONTROL_BACKING = 0.68f
 
     /** Heavy scrim: modal content over the scene. */
     const val SCRIM_HEAVY = 0.82f
 }
 
 fun Color.alpha(value: Float): Color = copy(alpha = value)
+
+/** This wash with [backing] of black under it, as one colour. Over black it looks the same as without. */
+fun Color.overDark(backing: Float = ApogeeAlpha.CONTROL_BACKING): Color = compositeOver(Color.Black.alpha(backing))

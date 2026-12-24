@@ -473,6 +473,7 @@ class GlRenderer(
             // Take back the whole depth range for the near pass.
             GLES30.glClear(GLES30.GL_DEPTH_BUFFER_BIT)
         }
+        latest.room?.let { drawRoom(it, cameraPos, aspect) }
 
         // --- near pass: craft ----------------------------------------------
         val nearest = previous?.let { minOf(it.nearestDistance, latest.nearestDistance) } ?: latest.nearestDistance
@@ -647,6 +648,33 @@ class GlRenderer(
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
         GLES30.glBindVertexArray(0)
 
+        GLES30.glDepthMask(true)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+    }
+
+    private var roomProgram: ShaderProgram? = null
+
+    /** The builder's wall and floor, behind everything. One triangle over the screen. */
+    private fun drawRoom(room: BuilderRoom, cameraPos: Vec3, aspect: Double) {
+        val shader = roomProgram ?: ShaderProgram(Shaders.SKY_VERTEX, Shaders.ROOM_FRAGMENT, "room").also { roomProgram = it }
+        shader.use()
+        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
+        GLES30.glDepthMask(false)
+        fun vec(name: String, v: Vec3) = shader.setVec3(name, v.x.toFloat(), v.y.toFloat(), v.z.toFloat())
+        vec("uCameraRight", cameraRight)
+        vec("uCameraUp", cameraUp)
+        vec("uCameraForward", cameraForward)
+        shader.setFloat("uTanHalfFov", frameTanY.toFloat())
+        shader.setFloat("uAspect", aspect.toFloat())
+        vec("uCamera", cameraPos)
+        vec("uUp", room.up)
+        vec("uAhead", room.ahead)
+        vec("uCentre", room.centre)
+        shader.setFloat("uFloor", room.floor.toFloat())
+        shader.setFloat("uReach", room.reach.toFloat())
+        GLES30.glBindVertexArray(emptyVao[0])
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        GLES30.glBindVertexArray(0)
         GLES30.glDepthMask(true)
         GLES30.glEnable(GLES30.GL_DEPTH_TEST)
     }
@@ -2084,6 +2112,7 @@ class GlRenderer(
         if (instanceBuffer[0] != 0) { GLES30.glDeleteBuffers(1, instanceBuffer, 0); instanceBuffer[0] = 0 }
         if (solidBuffer[0] != 0) { GLES30.glDeleteBuffers(1, solidBuffer, 0); solidBuffer[0] = 0 }
         skyProgram?.release(); skyProgram = null
+        roomProgram?.release(); roomProgram = null
         terrainProgram?.release(); terrainProgram = null
         terrainCalmProgram?.release(); terrainCalmProgram = null
         terrainLowProgram?.release(); terrainLowProgram = null

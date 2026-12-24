@@ -11,7 +11,10 @@ import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -139,12 +142,50 @@ fun BuilderScreen(
         val density = LocalDensity.current
         val screen = with(density) { IntSize(maxWidth.roundToPx(), maxHeight.roundToPx()) }
         val carrying = session.carryPoint != null
+        val cutout = WindowInsets.displayCutout
+        val room = maxWidth - with(density) { (cutout.getLeft(this, LocalLayoutDirection.current) + cutout.getRight(this, LocalLayoutDirection.current)).toDp() }
+        // Too narrow for the toolbar between the drawer and the stats: it gets the top to itself,
+        // one side panel is open at a time, and everything else keeps to the space beside it.
+        val tight = !portrait && room < TIGHT_WIDTH
+        val leftOpen = if (session.stagingMode) settings.builderStagesOpen else settings.builderPartsOpen
+        val statsOpen = when {
+            portrait -> settings.builderStatsOpenPortrait
+            tight -> settings.builderStatsOpenTight && !leftOpen
+            else -> settings.builderStatsOpenLandscape
+        }
+        val setLeft: (Boolean) -> Unit = {
+            if (session.stagingMode) settings.builderStagesOpen = it else settings.builderPartsOpen = it
+            if (it && tight) settings.builderStatsOpenTight = false
+        }
+        val setStats: (Boolean) -> Unit = {
+            when {
+                portrait -> settings.builderStatsOpenPortrait = it
+                tight -> { settings.builderStatsOpenTight = it; if (it) setLeft(false) }
+                else -> settings.builderStatsOpenLandscape = it
+            }
+        }
+        /** What the open panels leave clear, across. */
+        val clearLeft = when {
+            !leftOpen -> HANDLE_WIDTH + 8.dp
+            session.stagingMode -> STAGES_WIDTH + 16.dp
+            else -> PALETTE_WIDTH + 16.dp
+        }
+        val clearRight = if (statsOpen) STATS_WIDTH + 16.dp else 8.dp
+        val clearWidth = room - clearLeft - clearRight
+        // How far the line of stats and the launch controls reach in, in pixels. Not messages or
+        // what's in hand, which come and go and would move the craft.
+        var topReach by remember { mutableStateOf(0f) }
+        var bottomReach by remember { mutableStateOf(0f) }
+        LaunchedEffect(tight, topReach, bottomReach) {
+            session.topInset = if (tight) topReach else 0f
+            session.bottomInset = if (tight) bottomReach else 0f
+        }
 
         // --- the drawer or the stages, left -------------------------------------
         //
         // Both share one place. Pinned by its top so it doesn't jump between tabs. In portrait
         // it sits below the toolbar and stats line, clear of the launch button.
-        val top = if (portrait) 112.dp else 8.dp
+        val top = if (portrait) 112.dp else if (tight) TIGHT_TOP else 8.dp
         val bottom = if (portrait) 150.dp else 8.dp
         val paletteHeight = (maxHeight - top - bottom).coerceIn(200.dp, 560.dp)
         val leftModifier = Modifier
@@ -153,8 +194,8 @@ fun BuilderScreen(
             .padding(start = 8.dp, top = top)
         if (session.stagingMode) {
             SlidePanel(
-                shown = settings.builderStagesOpen,
-                onOpen = { settings.builderStagesOpen = true },
+                shown = leftOpen,
+                onOpen = { setLeft(true) },
                 handleLabel = "Show the stages",
                 modifier = leftModifier,
                 onCovers = { session.leftInset = it },
@@ -164,8 +205,9 @@ fun BuilderScreen(
                     entries = session.stageEntries,
                     manual = session.manualStaging,
                     selected = session.selectedStage,
-                    width = if (portrait) 190.dp else 230.dp,
-                    onClose = { settings.builderStagesOpen = false },
+                    width = if (portrait) 190.dp else STAGES_WIDTH,
+                    onClose = { setLeft(false) },
+                    modifier = (if (tight) Modifier.heightIn(max = paletteHeight) else Modifier).testTag("build-left"),
                 )
             }
         } else {
@@ -173,8 +215,8 @@ fun BuilderScreen(
             val tabName = if (horizontal) settings.builderTabHorizontal else settings.builderTabVertical
             val tab = PartTab.entries.firstOrNull { it.name == tabName } ?: PartTab.ALL
             SlidePanel(
-                shown = settings.builderPartsOpen,
-                onOpen = { settings.builderPartsOpen = true },
+                shown = leftOpen,
+                onOpen = { setLeft(true) },
                 handleLabel = "Show the parts",
                 modifier = leftModifier,
                 onCovers = { session.leftInset = it },
@@ -197,8 +239,8 @@ fun BuilderScreen(
                         move = { session.carryTo(it.x, it.y) },
                         end = session::endCarry,
                     ),
-                    onClose = { settings.builderPartsOpen = false },
-                    modifier = Modifier.height(paletteHeight),
+                    onClose = { setLeft(false) },
+                    modifier = Modifier.height(paletteHeight).testTag("build-left"),
                     locked = session.lockedParts(),
                     saved = session.savedAssemblies.map { (piece, file) ->
                         com.rm.apogee.ui.components.builder.SavedPiece(piece.name, piece.rootPartId, piece.parts.map { it.partId }, file)
@@ -212,34 +254,70 @@ fun BuilderScreen(
         // --- stats, right ------------------------------------------------------
         //
         // One line until you ask for more.
-        val statsOpen = if (portrait) settings.builderStatsOpenPortrait else settings.builderStatsOpenLandscape
-        val setStats: (Boolean) -> Unit = { if (portrait) settings.builderStatsOpenPortrait = it else settings.builderStatsOpenLandscape = it }
+        val heldChip: @Composable (Modifier) -> Unit = { modifier ->
+            val held = session.held
+            if (held != null && !carrying) {
+                val title = held.partId?.let { catalog[it]?.title } ?: held.name
+                    ?: "Copy of ${catalog[held.assembly.rootPartId]?.title ?: "part"}" + if (held.assembly.size > 1) " +${held.assembly.size - 1}" else ""
+                HeldChip(title = title, picture = pictures[held.assembly.rootPartId], onDrop = { session.dropHeld() }, modifier = modifier)
+            }
+        }
+        // Beside the toolbar where it fits, else under it.
+        val chipBeside = room >= TOOLBAR_WIDTH + 24.dp + CHIP_WIDTH * density.fontScale
         val statsModifier = Modifier
             .align(Alignment.TopEnd)
             .windowInsetsPadding(WindowInsets.displayCutout)
             .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-            .padding(top = if (portrait) 68.dp else 64.dp)
+            .padding(top = if (portrait) 68.dp else if (tight) TIGHT_TOP else 64.dp)
         if (statsOpen) {
             StatsPanel(
                 stats = session.stats,
                 craftName = session.builder.name,
-                width = if (portrait) 200.dp else 230.dp,
+                width = if (portrait) 200.dp else STATS_WIDTH,
+                maxHeight = if (tight) maxHeight - TIGHT_TOP - 8.dp else Dp.Unspecified,
                 onClose = { setStats(false) },
                 // The craft is drawn in the space between this and the drawer.
-                modifier = statsModifier.onGloballyPositioned { session.rightInset = screen.width - it.positionInWindow().x },
+                modifier = statsModifier.testTag("build-stats").onGloballyPositioned { session.rightInset = screen.width - it.positionInWindow().x },
             )
         } else {
             LaunchedEffect(Unit) { session.rightInset = 0f }
-            StatsChip(session.stats, onOpen = { setStats(true) }, modifier = statsModifier)
+            if (!tight) StatsChip(session.stats, onOpen = { setStats(true) }, modifier = statsModifier.testTag("build-stats"))
+        }
+
+        if (tight) {
+            // The line of stats and what's in hand, over the craft.
+            Column(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .windowInsetsPadding(cutout)
+                    .padding(start = clearLeft, end = clearRight, top = TIGHT_TOP)
+                    .fillMaxWidth(),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.onGloballyPositioned { topReach = it.positionInWindow().y + it.size.height }) {
+                    if (!statsOpen && !chipBeside) StatsChip(session.stats, onOpen = { setStats(true) }, modifier = Modifier.testTag("build-stats"))
+                }
+                heldChip(Modifier.align(Alignment.CenterHorizontally).testTag("build-held"))
+            }
+            if (!statsOpen && chipBeside) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).windowInsetsPadding(cutout).padding(top = 8.dp, end = 8.dp).height(Dimens.HudIconSize),
+                    contentAlignment = Alignment.Center,
+                ) { StatsChip(session.stats, onOpen = { setStats(true) }, modifier = Modifier.testTag("build-stats")) }
+            }
         }
 
         // --- toolbar, top -------------------------------------------------------
         Row(
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(if (tight) Alignment.TopStart else Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.displayCutout)
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.HudGroupGap),
+                .padding(8.dp)
+                .testTag("build-tools"),
+            horizontalArrangement = Arrangement.spacedBy(
+                if (tight) ((room - 16.dp - Dimens.HudIconSize * TOOLS) / (TOOLS - 1)).coerceIn(2.dp, Dimens.HudGroupGap) else Dimens.HudGroupGap,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ToolButton(Icons.Filled.Close, "Leave the assembly building", onExit)
@@ -259,20 +337,12 @@ fun BuilderScreen(
         }
 
         // --- in hand, below the toolbar ------------------------------------------
-        val held = session.held
-        if (held != null && !carrying) {
-            val title = held.partId?.let { catalog[it]?.title } ?: held.name
-                ?: "Copy of ${catalog[held.assembly.rootPartId]?.title ?: "part"}" + if (held.assembly.size > 1) " +${held.assembly.size - 1}" else ""
-            HeldChip(
-                title = title,
-                picture = pictures[held.assembly.rootPartId],
-                onDrop = { session.dropHeld() },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.displayCutout)
-                    .padding(top = if (portrait) 64.dp + 40.dp else 64.dp),
-            )
-        }
+        if (!tight) heldChip(
+            Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = if (portrait) 64.dp + 40.dp else 64.dp),
+        )
 
         // --- the tapped part's actions ---------------------------------------------
         val selection = session.selection
@@ -289,6 +359,11 @@ fun BuilderScreen(
                 onClose = session::clearSelection,
                 onGroup = session::cycleGroupSelected,
                 onSaveAssembly = { savingAssembly = selection.title },
+                within = if (!tight) null else with(density) {
+                    val left = cutout.getLeft(this, LocalLayoutDirection.current) + clearLeft.toPx()
+                    val under = topReach + 6.dp.toPx()
+                    Rect(left, under, left + clearWidth.toPx(), (screen.height - bottomReach - 6.dp.toPx()).coerceAtLeast(under))
+                },
             )
         }
 
@@ -304,10 +379,19 @@ fun BuilderScreen(
 
         // --- launch, bottom ------------------------------------------------------
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = 16.dp),
+            modifier = if (tight) {
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .windowInsetsPadding(cutout)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(start = clearLeft, end = clearRight, bottom = 8.dp)
+                    .fillMaxWidth()
+            } else {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = 16.dp)
+            },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             tutorialLine?.let {
@@ -329,22 +413,32 @@ fun BuilderScreen(
                 Spacer(Modifier.height(8.dp))
             }
 
+            if (tight) Spacer(Modifier.onGloballyPositioned { bottomReach = screen.height - it.positionInWindow().y })
+
             // Where it launches from. Small, since nearly every launch wants the default.
             val chosen = session.allSites().firstOrNull { it.id == session.launchSiteId }
-            Surface(
-                shape = RoundedCornerShape(Dimens.CornerSmall),
-                color = Color.Black.alpha(ApogeeAlpha.SCRIM),
-            ) {
-                Text(
-                    "FROM  " + (chosen?.displayName ?: "Automatic \u00b7 ${session.automaticSite().displayName}") + "  \u25BE",
-                    style = TelemetryTextStyle,
-                    color = Color.White.alpha(ApogeeAlpha.BODY),
-                    modifier = Modifier
-                        .clickable { showSiteDialog = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
+            val launchFrom: @Composable (Modifier) -> Unit = { modifier ->
+                Surface(
+                    modifier = modifier.testTag("build-from"),
+                    shape = RoundedCornerShape(Dimens.CornerSmall),
+                    color = Color.Black.alpha(ApogeeAlpha.SCRIM),
+                ) {
+                    Text(
+                        "FROM  " + (chosen?.displayName ?: "Automatic \u00b7 ${session.automaticSite().displayName}") + "\u00a0\u00a0\u25BE",
+                        style = TelemetryTextStyle,
+                        color = Color.White.alpha(ApogeeAlpha.BODY),
+                        modifier = Modifier
+                            .clickable { showSiteDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
             }
-            Spacer(Modifier.height(8.dp))
+            // On one line with LAUNCH where there's the width, to leave the craft the height.
+            val inLine = tight && clearWidth >= IN_LINE_WIDTH
+            if (!inLine) {
+                launchFrom(Modifier)
+                Spacer(Modifier.height(8.dp))
+            }
 
             // In a career: what the facility takes, and why it won't launch if it won't.
             session.careerLimits()?.let { (text, over) ->
@@ -372,32 +466,40 @@ fun BuilderScreen(
             }
 
             val launchable = session.designForLaunch() != null && refusal == null
-            Surface(
-                shape = RoundedCornerShape(Dimens.CornerActionBar),
-                color = if (launchable) {
-                    ApogeeColors.Accent.alpha(0.9f)
-                } else {
-                    Color.White.alpha(ApogeeAlpha.FILL_FAINT)
-                },
-                contentColor = if (launchable) Color(0xFF1A1030) else Color.White.alpha(ApogeeAlpha.BORDER),
-                modifier = Modifier.widthIn(min = Dimens.HudActionBarWidth),
-            ) {
-                Row(
-                    Modifier
-                        .clickable(enabled = launchable, onClick = onLaunch)
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+            val launch: @Composable (Modifier) -> Unit = { modifier ->
+                Surface(
+                    shape = RoundedCornerShape(Dimens.CornerActionBar),
+                    color = if (launchable) {
+                        ApogeeColors.Accent.alpha(0.9f)
+                    } else {
+                        Color.White.alpha(ApogeeAlpha.FILL_FAINT)
+                    },
+                    contentColor = if (launchable) Color(0xFF1A1030) else Color.White.alpha(ApogeeAlpha.BORDER),
+                    modifier = (if (tight) modifier else Modifier.widthIn(min = Dimens.HudActionBarWidth)).testTag("build-launch"),
                 ) {
-                    Icon(Icons.Filled.RocketLaunch, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "LAUNCH",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        Modifier
+                            .clickable(enabled = launchable, onClick = onLaunch)
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.RocketLaunch, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "LAUNCH",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
+            if (inLine) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    launchFrom(Modifier.weight(1f, fill = false))
+                    launch(Modifier)
+                }
+            } else launch(Modifier.fillMaxWidth())
         }
 
         // Over everything, the cut-out corners too.
@@ -453,6 +555,25 @@ fun BuilderScreen(
     }
 
 }
+
+/** The toolbar's buttons, and how wide it is. */
+private const val TOOLS = 7
+private val TOOLBAR_WIDTH = Dimens.HudIconSize * TOOLS + Dimens.HudGroupGap * (TOOLS - 1)
+
+private val PALETTE_WIDTH = 200.dp
+private val STAGES_WIDTH = 230.dp
+private val STATS_WIDTH = 230.dp
+/** The handle left at the edge by a panel that's away. */
+private val HANDLE_WIDTH = 28.dp
+/** The line of stats, in ordinary text. */
+private val CHIP_WIDTH = 300.dp
+
+/** Under this, the toolbar would reach over the drawer. */
+private val TIGHT_WIDTH = TOOLBAR_WIDTH + (PALETTE_WIDTH + 16.dp) * 2
+/** Under the toolbar there. */
+private val TIGHT_TOP = 60.dp
+/** The least that takes where it launches from and LAUNCH side by side. */
+private val IN_LINE_WIDTH = 400.dp
 
 /** Save, save as, load and new: the file things, out of the way. */
 @Composable
@@ -725,11 +846,16 @@ private fun StatsPanel(
     width: Dp,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Scrolls past this. Unspecified for no limit. */
+    maxHeight: Dp = Dp.Unspecified,
 ) {
+    val scroll = androidx.compose.foundation.rememberScrollState()
     Surface(
         shape = RoundedCornerShape(Dimens.CornerPanel),
         color = Color.Black.alpha(ApogeeAlpha.SCRIM),
-        modifier = modifier.width(width),
+        modifier = modifier.width(width).then(
+            if (maxHeight == Dp.Unspecified) Modifier else Modifier.heightIn(max = maxHeight).verticalScrollbar(scroll).verticalScroll(scroll),
+        ),
     ) {
         Column(Modifier.clickable(onClick = onClose).padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -28,6 +28,7 @@ class ShadersTest {
             Triple(Shaders.SEA_VERTEX, Shaders.SEA_FRAGMENT, "sea"),
             Triple(Shaders.SEA_VERTEX_BAKED, Shaders.SEA_FRAGMENT_BAKED, "sea-baked"),
             Triple(Shaders.SKY_VERTEX, Shaders.SKY_FRAGMENT, "sky"),
+            Triple(Shaders.SKY_VERTEX, Shaders.ROOM_FRAGMENT, "room"),
             Triple(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT, "terrain"),
             Triple(Shaders.TERRAIN_VERTEX_CALM, Shaders.TERRAIN_FRAGMENT_CALM, "terrain-calm"),
             Triple(Shaders.TERRAIN_VERTEX, Shaders.TERRAIN_FRAGMENT_LOW, "terrain-low"),
