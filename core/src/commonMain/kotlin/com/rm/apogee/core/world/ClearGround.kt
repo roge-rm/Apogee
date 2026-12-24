@@ -10,6 +10,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -91,34 +92,51 @@ internal class ClearGround {
 
     /**
      * Whether a circle [radius] metres across from body-fixed unit [direction] is clear to land on,
-     * against what [gather] found. On water only if the craft [floats].
+     * against what [gather] found. On water only if the craft [floats]. The ground rises or falls no
+     * more than [most] of the radius to its edge.
      */
-    fun isClear(attractor: CelestialBody, direction: Vec3, radius: Double, floats: Boolean): Boolean {
+    fun isClear(attractor: CelestialBody, direction: Vec3, radius: Double, floats: Boolean, most: Double = MOST_SLOPE): Boolean {
         val terrain = attractor.terrain ?: return true
+        return edgeRise(attractor, direction, radius, floats, terrain.elevation(direction), most) <= most
+    }
+
+    /**
+     * How much the ground rises or falls to the edge of a circle [radius] metres round [direction],
+     * [centre] metres high in the middle, as a share of its radius. 0 on water, +inf where it isn't
+     * clear to land on or as soon as it's more than [over].
+     */
+    private fun edgeRise(attractor: CelestialBody, direction: Vec3, radius: Double, floats: Boolean, centre: Double, over: Double): Double {
+        val terrain = attractor.terrain ?: return 0.0
         val r = attractor.radius
-        val centre = terrain.elevation(direction)
         val wet = terrain.hasOcean && centre < 0.0
-        if (wet && !floats) return false
-        if (!wet && terrain.material(direction, centre, 0.0) == SurfaceMaterial.LAVA) return false
+        if (wet && !floats) return Double.POSITIVE_INFINITY
+        if (!nothingStands(direction, radius) || !noCraftOn(direction, radius, r + (if (wet) 0.0 else centre))) return Double.POSITIVE_INFINITY
+        sampled++
+        if (!wet && terrain.material(direction, centre, 0.0) == SurfaceMaterial.LAVA) return Double.POSITIVE_INFINITY
         // Level enough, and on the same footing all round: all land, or all water.
         tangents(direction)
-        var i = 0
-        while (i < RIM_POINTS) {
-            val a = i * 2.0 * PI / RIM_POINTS
-            probe.setTo(direction).mulInPlace(r).addScaledInPlace(east, cos(a) * radius).addScaledInPlace(north, sin(a) * radius).normalizeInPlace()
-            val e = terrain.elevation(probe)
-            val rimWet = terrain.hasOcean && e < 0.0
-            if (rimWet != wet) return false
-            if (!wet && abs(e - centre) > radius * MOST_SLOPE) return false
-            i++
+        var most = 0.0
+        for (i in 0 until RIM_POINTS) {
+            val e = rimElevation(terrain, direction, radius, r, i)
+            if ((terrain.hasOcean && e < 0.0) != wet) return Double.POSITIVE_INFINITY
+            if (!wet) most = max(most, abs(e - centre) / radius)
+            if (most > over) return Double.POSITIVE_INFINITY
         }
-        // Nothing standing on it.
-        val ground = r + (if (wet) 0.0 else centre)
-        probe.setTo(direction).normalizeInPlace().mulInPlace(ground)
+        return most
+    }
+
+    /** Whether no tree or rock [gather] found stands in a circle [radius] metres round [direction]. */
+    private fun nothingStands(direction: Vec3, radius: Double): Boolean {
         for (k in 0 until thingCount) {
             val o = k * 4
-            if (flatDistance(probe, things[o], things[o + 1], things[o + 2]) < radius + things[o + 3]) return false
+            if (flatDistance(direction, things[o], things[o + 1], things[o + 2]) < radius + things[o + 3]) return false
         }
+        return true
+    }
+
+    /** Whether no craft [gather] found is on the ground there, [ground] metres from the middle of the world. */
+    private fun noCraftOn(direction: Vec3, radius: Double, ground: Double): Boolean {
+        probe.setTo(direction).normalizeInPlace().mulInPlace(ground)
         for (k in 0 until partCount) {
             val o = k * 4
             // Only what's on the ground there, not something flying over.
@@ -153,6 +171,133 @@ internal class ClearGround {
         }
         return null
     }
+
+    /**
+     * Starts a search for the nearest clear spot to body-fixed [from], [radius] across, whose ground
+     * under a craft's feet, [feet] metres round, is no steeper than [stance] and [STEEPEST] either. With
+     * nowhere like that out to [reach], the flattest clear spot, counting [FAR_SLOPE] more for the
+     * furthest. [seekLevel] carries it on.
+     */
+    fun startLevel(from: Vec3, radius: Double, feet: Double, stance: Double, reach: Double, floats: Boolean) {
+        levelFrom.setTo(from).normalizeInPlace()
+        levelRadius = radius
+        levelFeet = feet
+        levelMost = min(stance, STEEPEST)
+        levelReach = reach.coerceAtLeast(1.0)
+        levelFloats = floats
+        levelRing = 0.0
+        levelNext = 0
+        levelBest = Double.POSITIVE_INFINITY
+    }
+
+    /** Tries more spots until it has sampled [samples] points of ground. True once it's done, with the spot in [level] unless [foundLevel] is false. */
+    fun seekLevel(attractor: CelestialBody, samples: Int): Boolean {
+        val terrain = attractor.terrain
+        if (terrain == null) {
+            if (find(attractor, levelFrom, levelRadius, levelReach, levelFloats, level) != null) levelBest = 0.0
+            return true
+        }
+        val r = attractor.radius
+        val step = max(levelRadius, MIN_STEP)
+        sampled = 0
+        var tries = 0
+        while (sampled < samples && tries++ < samples) {
+            if (levelRing > levelReach) return true
+            val count = if (levelRing == 0.0) 1 else max(6, (2.0 * PI * levelRing / step).toInt())
+            val a = levelNext * 2.0 * PI / count
+            tangents(levelFrom)
+            scratch.setTo(levelFrom).mulInPlace(r).addScaledInPlace(east, cos(a) * levelRing).addScaledInPlace(north, sin(a) * levelRing).normalizeInPlace()
+            val far = FAR_SLOPE * levelRing / levelReach
+            // A spot with a tree or rock on it costs no samples.
+            val slope = if (nothingStands(scratch, levelRadius)) steepness(terrain, scratch, levelFeet, r, max(levelMost, levelBest - far))
+                else Double.POSITIVE_INFINITY
+            if (slope <= levelMost || slope + far < levelBest) {
+                // Its edge can be any slope if it's flatter than the best so far.
+                val rise = edgeRise(attractor, scratch, levelRadius, levelFloats, levelCentre, if (slope + far < levelBest) Double.MAX_VALUE else STEEPEST)
+                if (slope <= levelMost && rise <= STEEPEST) {
+                    levelBest = slope
+                    level.setTo(scratch)
+                    return true
+                }
+                if (slope + far < levelBest && rise < Double.POSITIVE_INFINITY) {
+                    levelBest = slope + far
+                    level.setTo(scratch)
+                }
+            }
+            if (++levelNext >= count) {
+                levelNext = 0
+                levelRing += step
+            }
+        }
+        return levelRing > levelReach
+    }
+
+    /** The spot [seekLevel] found, as a body-fixed unit direction, and whether there was one. */
+    val level = Vec3()
+    val foundLevel: Boolean get() = levelBest < Double.POSITIVE_INFINITY
+
+    /** Where the search is from, as a body-fixed unit direction. */
+    val levelFrom = Vec3()
+    private var levelRadius = 0.0
+    private var levelFeet = 0.0
+    private var levelMost = 0.0
+    private var levelReach = 0.0
+    private var levelFloats = false
+    private var levelRing = 0.0
+    private var levelNext = 0
+    private var levelBest = Double.POSITIVE_INFINITY
+
+    /** How high the middle of the spot [steepness] last measured is, in metres. */
+    private var levelCentre = 0.0
+
+    /** How many points of ground have been sampled this tick. */
+    private var sampled = 0
+
+    /**
+     * How steep the ground is across a circle [radius] metres round [direction], rise over run: its
+     * overall slope plus its worst bump. 0 on water, +inf as soon as it's clearly more than [over].
+     */
+    private fun steepness(terrain: com.rm.apogee.core.terrain.Terrain, direction: Vec3, radius: Double, r: Double, over: Double): Double {
+        tangents(direction)
+        val half = RIM_POINTS / 2
+        for (i in 0 until half) {
+            rim[i] = rimElevation(terrain, direction, radius, r, i)
+            rim[i + half] = rimElevation(terrain, direction, radius, r, i + half)
+            // One slope across it is enough to rule it out.
+            if (abs(rim[i] - rim[i + half]) > 2.0 * radius * over && !(terrain.hasOcean && min(rim[i], rim[i + half]) < 0.0)) return Double.POSITIVE_INFINITY
+        }
+        sampled++
+        val centre = terrain.elevation(direction)
+        levelCentre = centre
+        if (terrain.hasOcean && centre < 0.0) return 0.0
+        var alongEast = 0.0
+        var alongNorth = 0.0
+        var mean = 0.0
+        for (i in 0 until RIM_POINTS) {
+            val a = i * 2.0 * PI / RIM_POINTS
+            val rise = rim[i] - centre
+            rim[i] = rise
+            mean += rise / RIM_POINTS
+            alongEast += rise * cos(a) * 2.0 / RIM_POINTS
+            alongNorth += rise * sin(a) * 2.0 / RIM_POINTS
+        }
+        var bump = abs(mean)
+        for (i in 0 until RIM_POINTS) {
+            val a = i * 2.0 * PI / RIM_POINTS
+            bump = max(bump, abs(rim[i] - mean - alongEast * cos(a) - alongNorth * sin(a)))
+        }
+        return (sqrt(alongEast * alongEast + alongNorth * alongNorth) + bump) / radius
+    }
+
+    /** The ground's height at point [i] of [RIM_POINTS] round [direction], [radius] metres out, in metres. */
+    private fun rimElevation(terrain: com.rm.apogee.core.terrain.Terrain, direction: Vec3, radius: Double, r: Double, i: Int): Double {
+        val a = i * 2.0 * PI / RIM_POINTS
+        probe.setTo(direction).mulInPlace(r).addScaledInPlace(east, cos(a) * radius).addScaledInPlace(north, sin(a) * radius).normalizeInPlace()
+        sampled++
+        return terrain.elevation(probe)
+    }
+
+    private val rim = DoubleArray(RIM_POINTS)
 
     /**
      * Whether a straight strip [length] metres long and [halfWidth] metres either side of its line,
@@ -210,6 +355,12 @@ internal class ClearGround {
          * degrees.
          */
         const val MOST_SLOPE = 0.14
+
+        /** The steepest a rocket is set down on, however wide it stands: about 11 degrees. */
+        const val STEEPEST = 0.2
+
+        /** What the furthest spot's slope has to be better by than one right below. */
+        const val FAR_SLOPE = 0.03
 
         /** The closest spots are tried to each other, in metres. */
         const val MIN_STEP = 8.0

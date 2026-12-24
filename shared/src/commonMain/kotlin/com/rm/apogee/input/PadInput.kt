@@ -3,6 +3,7 @@ package com.rm.apogee.input
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.rm.apogee.game.MapKey
 
 /**
  * Where controller input goes: the craft, the Vehicle Assembly's camera, or nowhere (a menu or
@@ -42,6 +43,15 @@ interface PadTarget {
     fun stageHold(fraction: Float) {}
     /** The controller was used, so the touch stick can get out of the way. */
     fun used() {}
+}
+
+/** A panel on the map that takes the D-pad, left stick, A, B and shoulders while it's [open]. */
+interface PadPanel {
+    val open: Boolean
+    fun press(key: MapKey)
+    fun release(key: MapKey)
+    /** The left stick, right and down positive, [dt] seconds on. */
+    fun tick(dt: Double, x: Float, y: Float)
 }
 
 /** How the controller's set up, from the settings. */
@@ -86,6 +96,8 @@ class PadInput(private val config: () -> PadConfig) {
     /** A button just pressed that does one thing on a tap and another held, until it's known which. */
     private var tapButton: PadButton? = null
     private var tapSince = 0L
+    /** Whether it's done its held thing already, so letting go isn't a tap. */
+    private var tapHeld = false
 
     /** The button held to stage, when it went down, and whether it's staged already this hold. */
     private var stageButton: PadButton? = null
@@ -94,6 +106,9 @@ class PadInput(private val config: () -> PadConfig) {
     private var shownHold = 0f
 
     private val shaped = FloatArray(2)
+
+    /** Buttons a [PadPanel] took, which do nothing else until they're let go. */
+    private val taken = BooleanArray(PadButton.entries.size)
 
     fun update(from: PadState) {
         val dead = config().deadZone
@@ -123,7 +138,7 @@ class PadInput(private val config: () -> PadConfig) {
         pressed.fill(false)
     }
 
-    fun tick(nanos: Long, mode: PadMode, layer: PadLayer, target: PadTarget) {
+    fun tick(nanos: Long, mode: PadMode, layer: PadLayer, target: PadTarget, panel: PadPanel? = null) {
         val dt = if (lastNanos == 0L) 0.0 else ((nanos - lastNanos) / 1e9).coerceIn(0.0, MAX_STEP)
         lastNanos = nanos
         val setup = config()
@@ -153,8 +168,27 @@ class PadInput(private val config: () -> PadConfig) {
         if (inMenu) { inMenu = false; pressed.fill(false) }
         if (usedSinceTick) { target.used(); usedSinceTick = false }
 
+        val open = panel?.open == true
+        for ((button, key) in PANEL_KEYS) {
+            val i = button.ordinal
+            if (open && pressed[i]) {
+                taken[i] = true
+                pressed[i] = false
+                panel.press(key)
+            } else if (open && down[i]) taken[i] = true
+            if (taken[i] && !down[i]) { taken[i] = false; panel?.release(key) }
+        }
+        if (open) {
+            if (stageButton?.let { it in PANEL_KEYS } == true) stageButton = null
+            if (tapButton?.let { it in PANEL_KEYS } == true) tapButton = null
+        }
+        if (panel?.open == true) {
+            stick(PadStick.LEFT, setup.deadZone)
+            panel.tick(dt, shaped[0], shaped[1])
+        }
+
         // Steering, only when it's changed.
-        val steerStick = bindings.stickFor(layer, StickUse.STEER)
+        val steerStick = bindings.stickFor(layer, StickUse.STEER).takeUnless { open && it == PadStick.LEFT }
         if (steerStick != null) {
             stick(steerStick, setup.deadZone)
             // Stick up is pitch up, like W. (0 - y, not -y, so centred is 0, not -0.)
@@ -169,13 +203,13 @@ class PadInput(private val config: () -> PadConfig) {
             target.steer(0f, 0f)
         }
         // Every stick that looks, so on the map either thumb turns the view.
-        for (s in PadStick.entries) if (bindings.stick(layer, s) == StickUse.LOOK) look(s, setup, dt, target)
+        for (s in PadStick.entries) if (bindings.stick(layer, s) == StickUse.LOOK && !(open && s == PadStick.LEFT)) look(s, setup, dt, target)
 
         // What's held: throttle, roll and zoom, as hard as each is pressed.
         var throttle = 0f; var roll = 0f; var zoom = 0f
         for (button in PadButton.entries) {
             val amount = amount(button)
-            if (amount == 0f) continue
+            if (amount == 0f || taken[button.ordinal]) continue
             when (bindings.action(layer, button)) {
                 PadAction.THROTTLE_UP -> throttle += amount
                 PadAction.THROTTLE_DOWN -> throttle -= amount
@@ -208,7 +242,7 @@ class PadInput(private val config: () -> PadConfig) {
                     stageButton = button; stageSince = nanos; staged = false
                 }
                 // Gear or SAS on a tap, lights or its list on a hold: wait to see which.
-                heldFor(action) != null -> { tapButton = button; tapSince = nanos }
+                heldFor(action) != null -> { tapButton = button; tapSince = nanos; tapHeld = false }
                 else -> target.act(action)
             }
         }
@@ -219,8 +253,11 @@ class PadInput(private val config: () -> PadConfig) {
             val held = heldFor(action)
             when {
                 held == null -> tapButton = null
-                !down[button.ordinal] -> { tapButton = null; target.act(action) }
-                nanos - tapSince >= HOLD_NANOS -> { tapButton = null; target.act(held) }
+                !down[button.ordinal] -> { tapButton = null; if (!tapHeld) target.act(action) }
+                nanos - tapSince < (if (tapHeld) NEXT_NANOS else HOLD_NANOS) -> Unit
+                // The navball goes on to the next until it's let go.
+                held == PadAction.NAV_FRAME -> { tapHeld = true; tapSince = nanos; target.act(held) }
+                else -> { tapButton = null; target.act(held) }
             }
         }
 
@@ -296,6 +333,12 @@ class PadInput(private val config: () -> PadConfig) {
     companion object {
         /** A trigger past half way counts as pressed. */
         const val PRESSED = 0.5f
+
+        /** What a [PadPanel] takes. */
+        val PANEL_KEYS = mapOf(
+            PadButton.UP to MapKey.UP, PadButton.DOWN to MapKey.DOWN, PadButton.LEFT to MapKey.LEFT, PadButton.RIGHT to MapKey.RIGHT,
+            PadButton.A to MapKey.DO, PadButton.B to MapKey.BACK, PadButton.L1 to MapKey.PREVIOUS, PadButton.R1 to MapKey.NEXT,
+        )
         const val TRIGGER_FLOOR = 0.05f
         /** A trigger held all the way moves the throttle end to end in this long, like the keys. */
         const val THROTTLE_SECONDS = 1.5
@@ -307,11 +350,14 @@ class PadInput(private val config: () -> PadConfig) {
 
         /** How long the gear or SAS button is held for what else it does, in nanoseconds. */
         const val HOLD_NANOS = 500_000_000L
+        /** And how long between the navball's, still held. */
+        const val NEXT_NANOS = 900_000_000L
 
         /** What [action]'s button does held instead of tapped, or null for the same. */
         fun heldFor(action: PadAction): PadAction? = when (action) {
             PadAction.DEPLOY -> PadAction.LIGHTS
             PadAction.SAS -> PadAction.SAS_LIST
+            PadAction.CAMERA_MODE -> PadAction.NAV_FRAME
             else -> null
         }
 

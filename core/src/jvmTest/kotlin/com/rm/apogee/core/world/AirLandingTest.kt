@@ -1,6 +1,7 @@
 package com.rm.apogee.core.world
 
 import com.rm.apogee.core.craft.CraftDesign
+import com.rm.apogee.core.craft.PlacedPart
 import com.rm.apogee.core.craft.StockCraft
 import com.rm.apogee.core.craft.Vessel
 import com.rm.apogee.core.math.Quat
@@ -117,6 +118,38 @@ class AirLandingTest {
         assertTrue("it broke: ${ship.broken.count { it }} parts", ship.broken.none { it })
         Aloft.run(world, 30.0)
         assertTrue("floated off again", ship.touchingGround)
+    }
+
+    /** [root], with girders out to eight lift fans if [wide], four otherwise, and batteries. */
+    private fun fanCraft(root: String, wide: Boolean): CraftDesign {
+        val parts = arrayListOf(PlacedPart(root, Vec3.zero()))
+        fun add(id: String, x: Double, y: Double, z: Double, turn: Quat = Quat.identity()) { parts += PlacedPart(id, Vec3(x, y, z), turn, parentIndex = 0) }
+        if (wide) {
+            add("girder-long", 0.0, -0.4, 0.0, Quat.fromAxisAngle(Vec3.unitX(), Math.PI / 2))
+            add("girder-long", 0.0, -0.4, 0.0, Quat.fromAxisAngle(Vec3.unitZ(), Math.PI / 2))
+        }
+        val out = if (wide) 2.6 else 1.6
+        for (x in listOf(out, -out)) for (z in listOf(out, -out)) add("fan-lift", x, 0.0, z)
+        if (wide) for ((x, z) in listOf(4.0 to 0.0, -4.0 to 0.0, 0.0 to 4.0, 0.0 to -4.0)) add("fan-lift", x, 0.0, z)
+        for (x in listOf(0.9, -0.9)) { add("battery-hoard", x, 0.0, 0.3); if (wide) add("battery-hoard", x, 0.0, -0.3) }
+        return CraftDesign("Fans on $root", parts, emptyList(), catalog.contentHash)
+    }
+
+    @Test
+    fun `craft on fans that steer by their speeds level off, move to a clearing and land, on weak wheels or none`() {
+        for (design in listOf(fanCraft("basket-wicker", wide = false), fanCraft("core-keeper", wide = true), StockCraft.quad(catalog))) {
+            val world = World.default(catalog)
+            val craft = over(world, design, 1_000.0, -1_000.0, 40.0)
+            Aloft.spinUp(craft, 0.7)
+            world.apply(Command.SetThrottle(craft.id.raw, 0.7))
+            // Let go a little over, so it has to level itself.
+            craft.body.orientation.setTo(Quat.fromAxisAngle(craft.body.orientation.rotate(Vec3.unitX()), 0.15) * craft.body.orientation)
+            val hardest = land(world, craft, 120.0)
+            val how = "${design.name}: ${craft.control.autopilotNote}, ${Aloft.climb(world, craft)} m/s climb, tilted ${Aloft.tilt(craft)}, touched at $hardest m/s"
+            println(how)
+            assertEquals(how, "Landed", craft.control.autopilotNote)
+            assertTrue(how, hardest < 1.5 && Aloft.tilt(craft) < 15.0 && craft.broken.none { it })
+        }
     }
 
     /** Whether anything stands within [radius] metres of where [vessel] is now: trees, rocks or craft. */

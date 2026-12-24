@@ -593,7 +593,19 @@ sealed interface ServerMessage {
         val chill: Float = 0f,
         /** Why nobody can go outside right now, like too deep for a suit, or empty. */
         val evaBlocked: String = "",
-    ) : ServerMessage
+        /**
+         * The spot its auto land has picked: [SPOT_LOOKING] for not yet, [SPOT_HELD] for making for
+         * [keepPoint], [SPOT_NONE] for coming down where it is. 0 when it isn't landing itself, and
+         * always from an older server, whose client then picks its own. Older clients drop it.
+         */
+        val landSpot: Int = 0,
+    ) : ServerMessage {
+        companion object {
+            const val SPOT_LOOKING = 1
+            const val SPOT_HELD = 2
+            const val SPOT_NONE = 3
+        }
+    }
 
     /** A player's crew (home, aboard, memorial), sent on joining and whenever it changes. */
     @Serializable

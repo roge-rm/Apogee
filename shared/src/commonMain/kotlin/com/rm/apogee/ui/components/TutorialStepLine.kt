@@ -52,20 +52,26 @@ fun TutorialStepLine(line: TutorialLine, modifier: Modifier = Modifier, hint: St
         )
         if (hint != null) {
             Spacer(Modifier.width(8.dp))
-            Text(
-                hint,
-                style = TelemetryTextStyle,
-                fontWeight = FontWeight.Bold,
-                color = ApogeeColors.Caution,
-                maxLines = 1,
-                modifier = Modifier
-                    .border(1.dp, ApogeeColors.Caution, RoundedCornerShape(Dimens.CornerTight))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-            )
+            ButtonBadge(hint)
         }
         if (tick > 0f) {
             Spacer(Modifier.width(8.dp))
             Icon(Icons.Filled.Check, contentDescription = "Done", tint = ApogeeColors.Prograde, modifier = Modifier.size(20.dp).scale(tick))
         }
     }
+}
+
+/** A controller's button or a key to press, by its name. */
+@Composable
+internal fun ButtonBadge(name: String, modifier: Modifier = Modifier) {
+    Text(
+        name,
+        style = TelemetryTextStyle,
+        fontWeight = FontWeight.Bold,
+        color = ApogeeColors.Caution,
+        maxLines = 1,
+        modifier = modifier
+            .border(1.dp, ApogeeColors.Caution, RoundedCornerShape(Dimens.CornerTight))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
 }

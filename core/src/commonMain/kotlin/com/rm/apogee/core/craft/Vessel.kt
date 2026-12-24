@@ -468,6 +468,9 @@ class Vessel(
     var partForce: DoubleArray = DoubleArray(design.parts.size * 3)
         private set
 
+    /** Its parts in the order [com.rm.apogee.core.world.Stress] goes through them. Null until first needed. */
+    internal var jointOrder: com.rm.apogee.core.world.Stress.Order? = null
+
     fun recordForce(index: Int, force: Vec3) {
         partForce[index * 3] += force.x
         partForce[index * 3 + 1] += force.y
@@ -761,8 +764,28 @@ class Vessel(
      */
     var landSpotChosen: Boolean = false
 
+    /** A rocket's search for level ground, while it's still looking. */
+    internal var landGround: com.rm.apogee.core.world.ClearGround? = null
+
     /** Whether that spot moved, so it has to get over it first. */
     var landSpotMoved: Boolean = false
+
+    /**
+     * On a replica, the server's word on that spot and where it is, body-fixed, as
+     * [com.rm.apogee.core.world.ServerMessage.CraftSystems.landSpot] has it. [landToldTaken] once the auto land has gone by it.
+     */
+    var landTold: Int = 0
+        private set
+    val landToldPoint = Vec3()
+    internal var landToldTaken: Boolean = false
+
+    /** The server's word on where a replica landing itself comes down. Taken once each time it changes. */
+    fun tellLandSpot(spot: Int, point: Vec3) {
+        if (spot == landTold && (spot == 0 || point.distanceTo(landToldPoint) == 0.0)) return
+        landTold = spot
+        landToldPoint.setTo(point)
+        landToldTaken = false
+    }
 
     /**
      * A plane landing itself with a runway or clear strip ([landStripSet]): the touchdown point
@@ -793,6 +816,12 @@ class Vessel(
 
     /** Seconds the next burn takes at full throttle, as last worked out. 0 if none. */
     var burnDuration: Double = 0.0
+
+    /**
+     * Seconds before an auto burn it has to be off rails to turn onto it from where it points. See
+     * [com.rm.apogee.core.world.BurnTurn]. Kept up to date while an auto burn waits.
+     */
+    var burnLead: Double = com.rm.apogee.core.world.Burns.WINDOW
 
     /**
      * Which parts ride inside a closed fairing, out of the air. See
@@ -1553,6 +1582,12 @@ class Vessel(
     private var hasRestPose = false
     private val restScratch = Vec3()
 
+    /** The pose it has kept near for [lingered] ticks, in the body's rotating frame. See [lingers]. */
+    private val lingerPosition = Vec3()
+    private val lingerOrientation = Quat.identity()
+    private var lingered = 0
+    private var lingerGap = 0
+
     /**
      * How far this craft has moved across the ground since the last call, in metres, counting
      * rotation at the rim. It measures distance because a craft on sprung legs ends every tick
@@ -1572,6 +1607,7 @@ class Vessel(
         if (stunnedUntil > 0.0) stunnedUntil += shift
         trip?.retime(shift)
         landing?.retime(shift)
+        log?.retime(shift)
         for (i in plannedBurns.indices) plannedBurns[i] = plannedBurns[i].copy(time = plannedBurns[i].time + shift)
     }
 
@@ -1592,6 +1628,26 @@ class Vessel(
         lastRestPosition.setTo(position)
         lastRestOrientation.setTo(orientation)
         return linear + turned * contactRadius
+    }
+
+    /**
+     * Whether it has stayed within [reach] metres of one pose for [ticks] ticks, turning at the rim
+     * counted. [on] false starts it over, and so does being off the ground for more than [gap]
+     * ticks in a row. Called once a tick with its body-fixed pose.
+     */
+    fun lingers(on: Boolean, touching: Boolean, position: Vec3, orientation: Quat, reach: Double, ticks: Int, gap: Int): Boolean {
+        lingerGap = if (touching) 0 else lingerGap + 1
+        if (!on || lingerGap > gap) { lingered = 0; return false }
+        if (lingered > 0) {
+            val turned = 2.0 * kotlin.math.acos(kotlin.math.abs(lingerOrientation dot orientation).coerceAtMost(1.0))
+            if (restScratch.setTo(position).subInPlace(lingerPosition).length + turned * contactRadius > reach) lingered = 0
+        }
+        if (lingered == 0) {
+            lingerPosition.setTo(position)
+            lingerOrientation.setTo(orientation)
+        }
+        lingered++
+        return touching && lingered > ticks
     }
 
     /** Forgets the tracked pose, so a craft that has been moved starts fresh. */
@@ -1689,6 +1745,7 @@ class Vessel(
         afloat = false
         ridingOn = null
         settledTicks = 0
+        lingered = 0
         hasRestPose = false
         // Asleep it didn't feel the water, so what it carried then is out of date.
         resetWaterLoad()

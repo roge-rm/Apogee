@@ -76,7 +76,7 @@ class Logbooks {
             if (trip.parked) {
                 trip.parked = false
                 // Off again after a stop, so its bests can be told again. A trip isn't over yet.
-                if (trip.started < 0.0) { trip.own = 0; trip.climbing = 0 }
+                if (trip.started == NOT_YET) { trip.own = 0; trip.climbing = 0 }
             }
             look(world, vessel, trip, suit)
         }
@@ -104,7 +104,7 @@ class Logbooks {
         val speed = minOf(seen, trip.lastSpeed)
         trip.lastSpeed = seen
         // Never more than a second, so nothing adds up distance on rails.
-        val dt = if (trip.lookedAt < 0.0) 0.0 else (now - trip.lookedAt).coerceIn(0.0, 1.0)
+        val dt = if (trip.lookedAt == NOT_YET) 0.0 else (now - trip.lookedAt).coerceIn(0.0, 1.0)
         trip.lookedAt = now
         val down = vessel.touchingGround || vessel.groundedSeconds > 0.0
 
@@ -149,12 +149,12 @@ class Logbooks {
             else if (down && vessel.standingOn == null && wheeled(vessel) && upright(vessel)) offer(trip, Best.WHEELS, speed, now)
         }
         if (!home || trip.airborne) farthest(world, vessel, trip, attractor, home, altitude, now)
-        if (!home && !grounded && clearOrbit(vessel, attractor)) reached(world, vessel.owner, attractor.id, Reached.ORBITED, now)
+        if (!home && !grounded && clearOrbit(vessel, attractor)) reached(world, vessel.owner, attractor.id, Reached.ORBITED, world.dateFor(vessel, now))
         if (attractor.ocean != null && altitude < 0.0) dive(world, vessel, trip, now)
         else if (trip.deepest > 0.0) surfaced(trip, now)
 
-        if (wet && trip.airborne) { if (trip.wetAt < 0.0) trip.wetAt = now } else trip.wetAt = -1.0
-        val splashed = trip.wetAt >= 0.0 && now - trip.wetAt > Program.SPLASHDOWN
+        if (wet && trip.airborne) { if (trip.wetAt == NOT_YET) trip.wetAt = now } else trip.wetAt = NOT_YET
+        val splashed = trip.wetAt != NOT_YET && now - trip.wetAt > Program.SPLASHDOWN
         if (trip.airborne && grounded && (seen < Program.REST || splashed)) cameDown(world, vessel, trip, attractor, home, down, altitude, now)
         else settle(world, vessel, trip, now, all = false)
     }
@@ -168,7 +168,7 @@ class Logbooks {
         // A run along the ground or water that ends in the air isn't driving or sailing.
         trip.pending[Best.WHEELS.ordinal] = Double.NaN
         trip.pending[Best.WATER.ordinal] = Double.NaN
-        if (trip.started >= 0.0) return
+        if (trip.started != NOT_YET) return
         trip.started = now
         trip.fromHome = home
         trip.own = 0
@@ -184,18 +184,18 @@ class Logbooks {
         if (ground && trip.hit > 0.0 && trip.top - altitude >= FALL) offer(trip, Best.GENTLEST, trip.hit, now)
         if (!home) {
             if (ground) {
-                reached(world, vessel.owner, attractor.id, Reached.LANDED, now)
+                reached(world, vessel.owner, attractor.id, Reached.LANDED, world.dateFor(vessel, now))
                 offer(trip, Best.HEAVIEST, vessel.body.mass, now)
             }
         }
         if (ground || home) landed(world, vessel, attractor, home, now)
         // Back on Terra, or down anywhere if it never came from there.
-        val over = trip.started >= 0.0 && (home || !trip.fromHome)
+        val over = trip.started != NOT_YET && (home || !trip.fromHome)
         if (over) {
             offer(trip, Best.LONGEST_FLIGHT, now - trip.started, now)
         }
         settle(world, vessel, trip, now, all = true)
-        if (over) trip.started = -1.0
+        if (over) trip.started = NOT_YET
     }
 
     // --- the crew's trips ----------------------------------------------------------------
@@ -207,12 +207,12 @@ class Logbooks {
             if (grounded) {
                 if (!trip.up) trip.ground = attractor.id
                 // A bounce before getting anywhere, so they leave from here.
-                else if (home && trip.leftGround >= 0.0 && trip.leftTerra < 0.0 && trip.worlds.isEmpty()) trip.leftGround = now
+                else if (home && trip.leftGround != NOT_YET && trip.leftTerra == NOT_YET && trip.worlds.isEmpty()) trip.leftGround = now
             } else if (airborne && !trip.up) {
                 trip.up = true
                 if (home && trip.ground == attractor.id) {
                     trip.leftGround = now
-                    trip.leftTerra = -1.0
+                    trip.leftTerra = NOT_YET
                     trip.worlds.clear()
                 }
             }
@@ -224,6 +224,7 @@ class Logbooks {
      * end, and go to each one's own player, once a landing however many of theirs are aboard.
      */
     private fun landed(world: World, vessel: Vessel, attractor: CelestialBody, home: Boolean, now: Double) {
+        val date = world.dateFor(vessel, now)
         for (i in vessel.crew.indices) {
             // Whoever was in a failed part is about to be counted lost.
             if (vessel.crew[i].isEmpty() || vessel.isBroken(i)) continue
@@ -234,13 +235,17 @@ class Logbooks {
                 trip.ground = attractor.id
                 if (!home) {
                     if (attractor.id !in trip.worlds) trip.worlds.add(attractor.id)
-                    reached(world, owner, attractor.id, Reached.LANDED, now)
+                    reached(world, owner, attractor.id, Reached.LANDED, date)
                     continue
                 }
-                for (body in trip.worlds) reached(world, owner, body, Reached.RETURNED, now)
-                if (trip.leftGround >= 0.0 && trip.worlds.isNotEmpty()) tripDone(owner, TripEntry(now - trip.leftGround, trip.worlds.toList(), vessel.name, now))
-                trip.leftGround = -1.0
-                trip.leftTerra = -1.0
+                for (body in trip.worlds) reached(world, owner, body, Reached.RETURNED, date)
+                if (trip.leftGround != NOT_YET && trip.worlds.isNotEmpty()) {
+                    val done = TripEntry(now - trip.leftGround, trip.worlds.toList(), vessel.name, date)
+                    tripDone(owner, done)
+                    world.program?.toured(world, vessel, owner, world.crew[id]?.name ?: "", done, if (isSuit(vessel)) null else vessel.design)
+                }
+                trip.leftGround = NOT_YET
+                trip.leftTerra = NOT_YET
                 trip.worlds.clear()
             }
         }
@@ -269,7 +274,8 @@ class Logbooks {
 
     private fun farthest(world: World, vessel: Vessel, trip: TripLog, attractor: CelestialBody, home: Boolean, altitude: Double, now: Double) {
         val far = if (home) altitude else {
-            val terra = world.system.body(SolarSystem.HOMEWORLD_ID)
+            // A system without Terra has nothing to be far from.
+            val terra = world.system.bodies[SolarSystem.HOMEWORLD_ID] ?: return
             world.system.positionOf(attractor.id, now).addInPlace(vessel.body.position)
                 .subInPlace(world.system.positionOf(terra.id, now)).length - terra.radius
         }
@@ -294,9 +300,9 @@ class Logbooks {
     /** [vessel] passed into [bodyId]'s pull at [at]. */
     fun crossed(world: World, vessel: Vessel, bodyId: String, at: Double) {
         if (bodyId == SolarSystem.HOMEWORLD_ID) return
-        for (seat in vessel.crew) for (id in seat) trips[id]?.let { if (it.leftGround >= 0.0 && it.leftTerra < 0.0) it.leftTerra = at }
+        for (seat in vessel.crew) for (id in seat) trips[id]?.let { if (it.leftGround != NOT_YET && it.leftTerra == NOT_YET) it.leftTerra = at }
         if (isSuit(vessel) || world.isDebris(vessel)) return
-        reached(world, vessel.owner, bodyId, Reached.PASSED, at)
+        reached(world, vessel.owner, bodyId, Reached.PASSED, world.dateFor(vessel, at))
     }
 
     /** Crew member [who], in [suit], climbed aboard [into], so the walk is over. */
@@ -305,6 +311,17 @@ class Logbooks {
         if (shift != 0.0) trips[who]?.retime(shift)
         val trip = suit.trip ?: return
         settle(world, suit, trip, world.clockOf(suit), all = true)
+    }
+
+    /** [vessel] is docking to a base that stands on its world, so it has landed there. */
+    fun dockedDown(world: World, vessel: Vessel, base: Vessel) {
+        val trip = vessel.trip ?: return
+        if (!trip.airborne || isSuit(vessel)) return
+        val attractor = world.attractorFor(vessel)
+        cameDown(
+            world, vessel, trip, attractor, attractor.id == SolarSystem.HOMEWORLD_ID, ground = !base.afloat,
+            attractor.altitudeOf(vessel.body.position), world.clockOf(vessel),
+        )
     }
 
     /** [absorbed] became part of [keeper]. [shift] takes its clock to the keeper's. */
@@ -357,7 +374,7 @@ class Logbooks {
                 trip.untold = trip.untold or (1 shl i)
             }
         }
-        if (trip.untold != 0 && (all || trip.toldAt < 0.0 || now - trip.toldAt >= TELL_EVERY)) tell(world, vessel, trip, now)
+        if (trip.untold != 0 && (all || trip.toldAt == NOT_YET || now - trip.toldAt >= TELL_EVERY)) tell(world, vessel, trip, now)
     }
 
     /**
@@ -374,7 +391,7 @@ class Logbooks {
             trip.own = trip.own or bit
             trip.climbing = trip.climbing or bit
         }
-        put(book.copy(bests = book.bests + (best.id to BestEntry(value, vessel.name, now))))
+        put(book.copy(bests = book.bests + (best.id to BestEntry(value, vessel.name, world.dateFor(vessel, now)))))
     }
 
     private fun tell(world: World, vessel: Vessel, trip: TripLog, now: Double) {

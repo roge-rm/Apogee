@@ -69,6 +69,10 @@ enum class Control(val action: PadAction?) {
     GEAR(PadAction.DEPLOY),
     MAP(PadAction.MAP),
     CREW(null),
+    /** The map's burn tool, its pick, and what the navball goes by. Nothing on screen to light up for these. */
+    MAP_BURN(PadAction.MAP_BURN),
+    MAP_PICK(PadAction.MAP_PICK),
+    NAVBALL(PadAction.NAV_FRAME),
     ;
 
     val spot: Control
@@ -83,7 +87,8 @@ enum class Control(val action: PadAction?) {
  * One thing to do: [text] on screen until [check] holds for [holdFor] seconds. [point] gives the
  * control to light up, or null for none just now. [back] gives the step to go back to, counted
  * from 0, when something this one needs has been lost for [backFor] seconds, or null to stay.
- * [instead] gives other words while things have gone another way, or null for [text].
+ * [instead] gives other words while things have gone another way, or null for [text]. [pad] is the
+ * step for a controller, where it differs, and [padPoint] the control for that, if not [point]'s.
  */
 class Step(
     val text: String,
@@ -92,11 +97,13 @@ class Step(
     val back: (TutorialView) -> Int? = { null },
     val backFor: Double = 0.0,
     val instead: (TutorialView) -> String? = { null },
+    val pad: String? = null,
+    val padPoint: (TutorialView) -> Control? = { null },
     val check: (TutorialView, TutorialRun) -> Boolean,
 ) {
     /** A step about one [control] all through. */
     constructor(text: String, control: Control, check: (TutorialView, TutorialRun) -> Boolean) :
-        this(text, 0.0, { control }, { null }, 0.0, { null }, check)
+        this(text, 0.0, { control }, { null }, 0.0, { null }, null, { null }, check)
 }
 
 /** A guided flight: where it starts and the steps through it. */

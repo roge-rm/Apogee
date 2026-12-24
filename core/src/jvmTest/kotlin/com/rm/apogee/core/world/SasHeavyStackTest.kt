@@ -47,7 +47,7 @@ class SasHeavyStackTest {
         return upperOf(m, m.parts.indices.filter { m.parts[it].partId !in drop }, 1, "Rubra Cruiser")
     }
 
-    private class Run(val settledAt: Double, val swing: Double, val burning: Double)
+    private class Run(val settledAt: Double, val swing: Double, val burning: Double, val roll: Double)
 
     /**
      * Puts [design] in a parking orbit pointing [away] degrees off prograde, stages it [stages]
@@ -55,7 +55,7 @@ class SasHeavyStackTest {
      * before lighting. Then it burns for [burn] seconds. Reports when it settled within [within]
      * degrees for good, the most it was off in the second half of the turn, and while burning.
      */
-    private fun fly(design: CraftDesign, stages: Int, away: Double = 75.0, seconds: Double = 300.0, burn: Double = 60.0, within: Double = 2.0): Run {
+    private fun fly(design: CraftDesign, stages: Int, away: Double = 75.0, seconds: Double = 300.0, burn: Double = 60.0, within: Double = 2.0, leftover: Vec3? = null): Run {
         val world = World.default(catalog)
         val terra = world.system.body("terra")
         val r = terra.radius + 150_000.0
@@ -72,6 +72,8 @@ class SasHeavyStackTest {
         craft.control.sasEnabled = true
         craft.control.sasMode = SasMode.PROGRADE
         craft.control.throttle = 0.0
+
+        if (leftover != null) { world.step(dt); craft.assistIntegral.setTo(leftover) }
 
         val forward = Vec3()
         fun off(): Double {
@@ -90,6 +92,7 @@ class SasHeavyStackTest {
             // The last half, well after it should have come round.
             if (t > seconds / 2) swing = maxOf(swing, off)
         }
+        val roll = craft.body.orientation.inverseRotate(craft.body.angularVelocity).y
         craft.control.throttle = 1.0
         var burning = 0.0
         t = 0.0
@@ -97,8 +100,8 @@ class SasHeavyStackTest {
             world.step(dt); t += dt
             burning = maxOf(burning, off())
         }
-        println("${design.name}: settled within $within degrees at ${"%.1f".format(settledAt)} s, ${"%.2f".format(swing)} degrees off at most after ${seconds / 2} s, ${"%.2f".format(burning)} burning")
-        return Run(settledAt, swing, burning)
+        println("${design.name}: settled within $within degrees at ${"%.1f".format(settledAt)} s, ${"%.2f".format(swing)} degrees off at most after ${seconds / 2} s, rolling at ${"%.5f".format(roll)} rad/s, ${"%.2f".format(burning)} burning")
+        return Run(settledAt, swing, burning, kotlin.math.abs(roll))
     }
 
     @Test
@@ -118,5 +121,25 @@ class SasHeavyStackTest {
         assertTrue("took ${run.settledAt} s to settle", run.settledAt < 60.0)
         assertTrue("swung ${run.swing} degrees off once settled", run.swing < 0.5)
         assertTrue("swung ${run.burning} degrees off burning", run.burning < 2.0)
+    }
+
+    /** Its wheels turn it at 0.0013 rad/s², and the turn off a marker moves round its axes as it rolls. */
+    @Test
+    fun `the whole Moonshot comes all the way round and stops, rolling too`() {
+        for (away in listOf(30.0, 90.0, 150.0)) {
+            val run = fly(StockCraft.moonshot(catalog), 1, away = away, seconds = 500.0, burn = 20.0)
+            assertTrue("stopped short from $away degrees", !run.settledAt.isNaN())
+            assertTrue("took ${run.settledAt} s from $away degrees", run.settledAt < 200.0)
+            assertTrue("still rolling at ${run.roll} rad/s from $away degrees", run.roll < 1e-3)
+        }
+    }
+
+    /** What an off-centre engine wound the integral to is still there when it cuts, and has to go. */
+    @Test
+    fun `an integral left from a burn doesn't hold it off or keep it rolling`() {
+        val run = fly(wayfarerCrossing(), 2, leftover = Vec3(0.1, 0.12, -0.1))
+        assertTrue("stopped short", !run.settledAt.isNaN())
+        assertTrue("took ${run.settledAt} s to settle", run.settledAt < 90.0)
+        assertTrue("still rolling at ${run.roll} rad/s", run.roll < 1e-3)
     }
 }

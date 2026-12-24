@@ -187,6 +187,8 @@ class CareerBalanceTest {
         // A base let down onto the sea floor.
         addAll(buy("sea-floor-bases"))
         add(Fly(StockCraft.seaFloorBase(catalog), "harbour")); addAll(earn(Feat.SEA_FLOOR_BASE))
+        // And three worlds in one trip.
+        addAll(earn(Feat.GRAND_TOUR))
     }
 
     @Test

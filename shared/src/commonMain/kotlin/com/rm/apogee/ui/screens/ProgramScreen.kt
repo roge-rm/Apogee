@@ -14,21 +14,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -36,6 +43,7 @@ import com.rm.apogee.core.career.CareerState
 import com.rm.apogee.core.career.Feat
 import com.rm.apogee.core.career.Grade
 import com.rm.apogee.core.career.Insight
+import com.rm.apogee.core.career.NextFeats
 import com.rm.apogee.core.career.TechNode
 import com.rm.apogee.core.career.TechTree
 import com.rm.apogee.core.career.Visit
@@ -69,17 +77,26 @@ fun ProgramScreen(
     onPin: (Feat?) -> Unit = {},
     /** The player's logbook, or null if the server keeps none. */
     logbook: com.rm.apogee.core.career.Logbook? = null,
+    /** Opens the Grand Tour's page, once there's one to show. */
+    onTour: () -> Unit = {},
     /** Back to the Play screen, or to the flight it was opened over. */
     onClose: (() -> Unit)? = null,
     startTab: Int = 0,
+    /** An unlock to open the tree at, by id. */
+    startAt: String? = null,
 ) {
     var tab by remember { mutableStateOf(startTab) }
     var note by remember { mutableStateOf<String?>(null) }
+    var shown by remember(startAt) { mutableStateOf(startAt) }
     Backdrop(maxContentWidth = Dimens.PanelContentMaxWidth, title = "Program", onBack = onClose) { content ->
         Column(content, horizontalAlignment = Alignment.CenterHorizontally) {
             Text("${state.insight} insight to spend", style = TelemetryTextStyle, color = ApogeeColors.Accent)
             Spacer(Modifier.height(10.dp))
-            NextFeatsPanel(state, tree, pinned, onPin)
+            NextFeatsPanel(state, tree, pinned, onPin, onUnlock = { tab = 0; shown = it })
+            state.grandTour?.let { tour ->
+                Spacer(Modifier.height(8.dp))
+                TourRow(tour, onTour)
+            }
             Spacer(Modifier.height(14.dp))
             TabRow(listOf("Tree", "Feats", "Worlds") + if (logbook != null) listOf("Bests") else emptyList(), tab) { tab = it }
             note?.let {
@@ -88,7 +105,7 @@ fun ProgramScreen(
             }
             Spacer(Modifier.height(14.dp))
             when (tab) {
-                0 -> TreeTab(state, tree) { id -> note = onUnlock(id) }
+                0 -> TreeTab(state, tree, shown, { shown = null }) { id -> note = onUnlock(id) }
                 1 -> FeatsTab(state, pinned, onPin)
                 3 -> logbook?.let { BestsTab(it, remember { SolarSystem.defaultSystem() }) }
                 else -> WorldsTab(state, tree, firsts, me)
@@ -97,26 +114,63 @@ fun ProgramScreen(
     }
 }
 
+/** The way back to the Grand Tour's page. */
+@Composable
+private fun TourRow(tour: com.rm.apogee.core.career.GrandTour, onOpen: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Dimens.CornerPanel))
+            .background(ApogeeColors.SurfaceRaised.alpha(0.85f))
+            .padFocus(RoundedCornerShape(Dimens.CornerPanel))
+            .clickable { com.rm.apogee.audio.Sounds.click(); onOpen() }
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(Feat.GRAND_TOUR.title, style = MaterialTheme.typography.titleSmall, color = Color.White, modifier = Modifier.weight(1f))
+        Text(tour.grade.title.uppercase(), style = TelemetryTextStyle, color = medalColour(tour.grade))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color.White.alpha(ApogeeAlpha.SECONDARY))
+    }
+}
+
 // --- the tree ------------------------------------------------------------------
 
 private val BRANCH_ORDER = listOf("rocketry", "systems", "aviation", "skies", "ground", "sea", "deep", "crew")
 
 @Composable
-private fun TreeTab(state: CareerState, tree: TechTree, onUnlock: (String) -> Unit) {
+private fun TreeTab(state: CareerState, tree: TechTree, shown: String?, onShown: () -> Unit, onUnlock: (String) -> Unit) {
     for (branch in BRANCH_ORDER) {
         val nodes = tree.nodes.filter { it.branch == branch }
         if (nodes.isEmpty()) continue
         Heading(branch.replaceFirstChar { it.uppercase() })
-        for (node in nodes) NodeCard(node, state, tree, onUnlock)
+        for (node in nodes) NodeCard(node, state, tree, node.id == shown, onShown, onUnlock)
     }
 }
 
 @Composable
-private fun NodeCard(node: TechNode, state: CareerState, tree: TechTree, onUnlock: (String) -> Unit) {
+private fun NodeCard(
+    node: TechNode,
+    state: CareerState,
+    tree: TechTree,
+    /** Scrolled to and focused, once, then [onShown]. */
+    show: Boolean,
+    onShown: () -> Unit,
+    onUnlock: (String) -> Unit,
+) {
     val have = state.has(node.id)
     val blocker = state.blocker(tree, node)
     val ready = !have && blocker == null
-    Card(highlight = ready) {
+    val view = remember { BringIntoViewRequester() }
+    val button = remember { FocusRequester() }
+    if (show) LaunchedEffect(node.id) {
+        withFrameNanos {}
+        // The focus scrolls to its button by itself, so the whole card goes after it.
+        if (ready) runCatching { button.requestFocus() }
+        withFrameNanos {}
+        view.bringIntoView()
+        onShown()
+    }
+    Card(highlight = ready, stop = !ready, modifier = Modifier.bringIntoViewRequester(view)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 if (have) Icons.Filled.CheckCircle else Icons.Filled.Lock,
@@ -148,6 +202,8 @@ private fun NodeCard(node: TechNode, state: CareerState, tree: TechTree, onUnloc
                     modifier = Modifier
                         .clip(RoundedCornerShape(Dimens.CornerActionBar))
                         .background(ApogeeColors.Accent)
+                        .padFocus(RoundedCornerShape(Dimens.CornerActionBar), Color.White)
+                        .focusRequester(button)
                         .clickable { onUnlock(node.id) }
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
@@ -175,15 +231,23 @@ private fun roman(n: Int) = listOf("", "I", "II", "III", "IV", "V").getOrElse(n)
 
 // --- feats -----------------------------------------------------------------------
 
+/** What [weather] can't bring for [feat], or seldom does. Null when it's nothing to wait for. */
+internal fun weatherLine(feat: Feat, weather: com.rm.apogee.core.weather.WeatherIntensity): String? = when {
+    feat.weather > weather -> "Needs ${feat.weather.label} weather"
+    feat.oftenFrom > weather -> "Rare in ${weather.label} weather"
+    else -> null
+}
+
 @Composable
 private fun FeatsTab(state: CareerState, pinned: Feat?, onPin: (Feat?) -> Unit) {
+    val weather = com.rm.apogee.ui.LocalWeatherSetting.current()
     for (branch in com.rm.apogee.core.career.Branch.entries) {
-        val feats = Feat.entries.filter { it.branch == branch }
+        val feats = Feat.entries.filter { it.branch == branch && NextFeats.listed(state, it) }
         if (feats.isEmpty()) continue
         Heading(branch.title)
         for (feat in feats) {
             val grade = state.grade(feat)
-            Card(highlight = false) {
+            Card(highlight = false, stop = grade != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(feat.title, style = MaterialTheme.typography.titleSmall, color = Color.White, modifier = Modifier.weight(1f))
                     if (grade == null) PinButton(feat, feat == pinned, onPin)
@@ -196,14 +260,17 @@ private fun FeatsTab(state: CareerState, pinned: Feat?, onPin: (Feat?) -> Unit) 
                         style = TelemetryTextStyle,
                         color = when (grade) {
                             null -> Color.White.alpha(ApogeeAlpha.SUBTITLE)
-                            Grade.GOLD -> Color(0xFFFFC94D)
-                            Grade.SILVER -> Color(0xFFD0D6E0)
-                            Grade.BRONZE -> if (feat.graded) Color(0xFFD89A62) else ApogeeColors.Prograde
+                            else -> if (feat.graded) medalColour(grade) else ApogeeColors.Prograde
                         },
                     )
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(feat.what, style = MaterialTheme.typography.bodySmall, color = Color.White.alpha(ApogeeAlpha.BODY))
+                val lacking = weatherLine(feat, weather)
+                if (grade == null && lacking != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(lacking, style = MaterialTheme.typography.labelSmall, color = ApogeeColors.Caution)
+                }
                 if (feat.graded) {
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -232,7 +299,7 @@ private fun WorldsTab(state: CareerState, tree: TechTree, firsts: List<WorldFirs
     Heading("Where you've been")
     for ((id, base) in tree.worlds.entries.sortedBy { it.value }) {
         val name = system.bodies[id]?.displayName ?: id
-        Card(highlight = false) {
+        Card(highlight = false, stop = true) {
             Text(name, style = MaterialTheme.typography.titleSmall, color = Color.White)
             Spacer(Modifier.height(4.dp))
             // A giant has no ground, and the star even less.
@@ -287,7 +354,7 @@ private fun Places(
     for (wonder in wonders) {
         val found = "${com.rm.apogee.core.career.Program.WONDER}:${wonder.id}" in state.visits
         val place = remember(wonder.id) { where(wonder) }
-        Card(highlight = false) {
+        Card(highlight = false, stop = true) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(wonder.name, style = MaterialTheme.typography.titleSmall, color = Color.White, modifier = Modifier.weight(1f))
                 Text(
@@ -352,9 +419,9 @@ internal fun Heading(text: String) {
 
 /** [stop] for one with nothing to press, so a controller can still get to it and scroll the page. */
 @Composable
-internal fun Card(highlight: Boolean, stop: Boolean = false, content: @Composable () -> Unit) {
+internal fun Card(highlight: Boolean, stop: Boolean = false, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
             .then(if (stop) Modifier.padFocus(RoundedCornerShape(Dimens.CornerPanel)).focusable() else Modifier)

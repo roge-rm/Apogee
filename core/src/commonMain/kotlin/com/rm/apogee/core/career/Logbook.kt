@@ -98,16 +98,34 @@ data class Logbook(
 }
 
 /**
+ * A time that hasn't come yet. Leaving a warp bubble moves times back by days, so a real one can be
+ * below 0, but never this far. NaN and infinity don't go in JSON.
+ */
+const val NOT_YET = -1.0e300
+
+/** What earlier saves have for [NOT_YET]. */
+private const val SAVED_NOT_YET = -1.0
+
+private fun loaded(time: Double) = if (time == SAVED_NOT_YET) NOT_YET else time
+
+/** [time] on a clock [shift] further on. A real one never lands on [SAVED_NOT_YET]. */
+private fun moved(time: Double, shift: Double): Double {
+    if (time == NOT_YET) return NOT_YET
+    val at = time + shift
+    return if (at == SAVED_NOT_YET) at + 1e-6 else at
+}
+
+/**
  * Where one crew member is on their way from Terra and back, whatever craft they're in. Kept by the
- * server and saved, by crew id. Universe seconds, -1 for not yet. It ends when they're down on
+ * server and saved, by crew id. Universe seconds, or [NOT_YET]. It ends when they're down on
  * Terra again, or lost.
  */
 @Serializable
 class CrewTrip(
-    /** When they last left the ground on Terra. -1 as well for someone who didn't start there. */
-    var leftGround: Double = -1.0,
+    /** When they last left the ground on Terra. [NOT_YET] as well for someone who didn't start there. */
+    var leftGround: Double = NOT_YET,
     /** When they first passed into another world's pull since. */
-    var leftTerra: Double = -1.0,
+    var leftTerra: Double = NOT_YET,
     /** Worlds they've landed on, each once, in order. */
     val worlds: MutableList<String> = ArrayList(),
     /** The world they last stood or sat still on, blank for not known. */
@@ -115,23 +133,28 @@ class CrewTrip(
     /** Taken up by a craft, and not down since. */
     var up: Boolean = false,
 ) {
+    init {
+        leftGround = loaded(leftGround)
+        leftTerra = loaded(leftTerra)
+    }
+
     fun duplicate(): CrewTrip = CrewTrip(leftGround, leftTerra, ArrayList(worlds), ground, up)
 
     /** Moves its times by [shift], when they change clocks. */
     fun retime(shift: Double) {
-        if (leftGround >= 0.0) leftGround += shift
-        if (leftTerra >= 0.0) leftTerra += shift
+        leftGround = moved(leftGround, shift)
+        leftTerra = moved(leftTerra, shift)
     }
 }
 
 /**
  * What one craft is part way through, which its owner's bests are written from. Saved with the
- * craft. Metres and universe seconds, -1 for not yet.
+ * craft. Metres and universe seconds, [NOT_YET] for a time that hasn't come.
  */
 @Serializable
 class TripLog(
     /** When this flight began. With craft docked together, the latest of theirs, so it's never too long. */
-    var started: Double = -1.0,
+    var started: Double = NOT_YET,
     /** Whether it began on Terra. */
     var fromHome: Boolean = false,
     /** Off the ground since it last rested. */
@@ -147,13 +170,13 @@ class TripLog(
     /** The hardest it has touched the ground since taking off, in m/s. */
     var hit: Double = 0.0,
     /** When it came down on water. */
-    var wetAt: Double = -1.0,
+    var wetAt: Double = NOT_YET,
     /** Bests this flight has already set or been told of, as bits by [Best.ordinal]. */
     var own: Int = 0,
     /** Bests beaten but still climbing, and ones waiting to be told, the same way. */
     var climbing: Int = 0,
     var untold: Int = 0,
-    var toldAt: Double = -1.0,
+    var toldAt: Double = NOT_YET,
     /** Asleep since the last look. */
     var parked: Boolean = false,
 ) {
@@ -165,7 +188,13 @@ class TripLog(
     @kotlinx.serialization.Transient
     internal var lastSpeed = 0.0
     @kotlinx.serialization.Transient
-    internal var lookedAt = -1.0
+    internal var lookedAt = NOT_YET
+
+    init {
+        started = loaded(started)
+        wetAt = loaded(wetAt)
+        toldAt = loaded(toldAt)
+    }
 
     /** A copy for saving, or for a craft coming off this one, without what's half done. */
     fun duplicate(): TripLog = TripLog(
@@ -175,10 +204,10 @@ class TripLog(
 
     /** Moves the times it keeps by [shift], when its craft changes clocks. */
     fun retime(shift: Double) {
-        if (started >= 0.0) started += shift
-        if (wetAt >= 0.0) wetAt += shift
-        if (toldAt >= 0.0) toldAt += shift
-        if (lookedAt >= 0.0) lookedAt += shift
+        started = moved(started, shift)
+        wetAt = moved(wetAt, shift)
+        toldAt = moved(toldAt, shift)
+        lookedAt = moved(lookedAt, shift)
         for (i in pendingAt.indices) pendingAt[i] += shift
     }
 

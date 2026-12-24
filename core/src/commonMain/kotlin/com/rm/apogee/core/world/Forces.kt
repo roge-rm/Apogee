@@ -297,6 +297,12 @@ class Forces {
             firing[partIndex * 3] = scratchForce.x * k
             firing[partIndex * 3 + 1] = scratchForce.y * k
             firing[partIndex * 3 + 2] = scratchForce.z * k
+            // The turn goes in at the block, so its joints carry it. The slide pushes at the centre of
+            // mass, so it moves every part alike and loads none of them.
+            if (lever > 1e-3) {
+                vessel.body.orientation.rotate(scratchForce.addScaledInPlace(scratchDirection, -slideHere), scratchAxis)
+                vessel.recordForce(partIndex, scratchAxis.mulInPlace(rcs.thrust * k))
+            }
             slideForce += rcs.thrust * slideHere * k
             if (lever > 1e-3) scratchTorque.addScaledInPlace(scratchTorqueAxis, rcs.thrust * turn * k * lever)
         }

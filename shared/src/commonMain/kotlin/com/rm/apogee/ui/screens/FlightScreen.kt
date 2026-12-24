@@ -233,6 +233,8 @@ fun FlightScreen(
     onUnlock: (String) -> String? = { null },
     /** Pins a feat as the career's goal, or nothing with null. */
     onPin: (com.rm.apogee.core.career.Feat?) -> Unit = {},
+    /** The picture on the Grand Tour's page. */
+    craftPictures: CraftPictures = CraftPictures(),
     /** The button or key that works a tutorial step's control, or null for none to name. */
     controlHint: (com.rm.apogee.game.tutorial.Control) -> String? = { null },
 ) {
@@ -276,9 +278,15 @@ fun FlightScreen(
         }
         // The program, over the flight. In someone else's world it's the only way to see it.
         val career = hud.career
+        val tour = career?.grandTour
+        if (hud.tourOpen && tour != null) {
+            com.rm.apogee.ui.BackHandler { hud.tourOpen = false }
+            GrandTourScreen(tour, career, hud.logbook, craftPictures, onClose = { hud.tourOpen = false })
+            return@BoxWithConstraints
+        }
         if (hud.programOpen && career != null) {
             com.rm.apogee.ui.BackHandler { hud.programOpen = false }
-            ProgramScreen(career, hud.worldFirsts, me, onUnlock, pinned = hud.goal, onPin = onPin, logbook = hud.logbook, onClose = { hud.programOpen = false })
+            ProgramScreen(career, hud.worldFirsts, me, onUnlock, pinned = hud.goal, onPin = onPin, logbook = hud.logbook, onTour = { hud.tourOpen = true }, onClose = { hud.programOpen = false })
             return@BoxWithConstraints
         }
         val logbook = hud.logbook

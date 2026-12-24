@@ -66,6 +66,8 @@ fun PlayScreen(
     /** The career's own state when you're on it, and its pinned goal. */
     program: com.rm.apogee.core.career.CareerState? = null,
     pinned: com.rm.apogee.core.career.Feat? = null,
+    /** Opens the program at an unlock, by its id. */
+    onUnlock: (String) -> Unit = { onNavigate(AppScreen.PROGRAM) },
     /** Whether games can be hosted and joined. A web page can't open sockets. */
     networked: Boolean = true,
     /** The name of the world being played, of the kind chosen. */
@@ -84,7 +86,7 @@ fun PlayScreen(
         PillRow(listOf("Career" to true, "Sandbox" to false), career, onCareer)
         Spacer(Modifier.height(if (program != null) 10.dp else 20.dp))
         if (program != null) {
-            com.rm.apogee.ui.components.NextFeatsCard(program, pinned, { onNavigate(AppScreen.PROGRAM) }, contentModifier)
+            com.rm.apogee.ui.components.NextFeatsCard(program, pinned, { onNavigate(AppScreen.PROGRAM) }, contentModifier, onUnlock = onUnlock)
         }
         ApogeeButton((if (career) "Career: " else "Universe: ") + worldName, { onNavigate(AppScreen.WORLDS) }, contentModifier)
         ApogeeButton("Tutorials", { onNavigate(AppScreen.TUTORIALS) }, contentModifier)

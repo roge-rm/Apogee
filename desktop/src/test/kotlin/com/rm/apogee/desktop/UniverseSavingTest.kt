@@ -441,6 +441,7 @@ class UniverseSavingTest {
             "flight menu" to { on -> hud.exitMenuOpen = on },
             "program" to { on -> hud.programOpen = on },
             "logbook" to { on -> hud.logbookOpen = on },
+            "grand tour" to { on -> hud.tourOpen = on },
             "craft list" to { on -> hud.craftListOpen = on },
             "warp picker" to { on -> hud.warpPickerOpen = on },
             "light settings" to { on -> hud.lightPickerOpen = on },
@@ -482,6 +483,64 @@ class UniverseSavingTest {
         press("KeyX")
         assertTrue(press("Space"))
         withTimeout(20_000) { while (app.session!!.telemetry.stage == stage) { call(app, "frameTick"); delay(10) } }
+    }
+
+    /** Opened in flight once a medal, again for a better one, and at the next flight if it was left before then. */
+    @Test fun theGrandToursPageOpensOnceForEachMedal() = fly { app, host ->
+        val hud = field(app, "hudState") as HudState
+        val worlds = listOf("luna", "rubra", "celer", "crusta", "fornax", "aurantia", "cicatrix")
+        fun earn(count: Int?) {
+            val session = app.session!!
+            val client = session.javaClass.getDeclaredField("client").apply { isAccessible = true }.get(session) as com.rm.apogee.net.GameClient
+            val tour = count?.let { com.rm.apogee.core.career.GrandTour(worlds.take(it), 9.0e6, 1.0e7, "Ada Mercer", "Lander") }
+            client.javaClass.getDeclaredField("career").apply { isAccessible = true }
+                .set(client, com.rm.apogee.core.career.CareerState("me", grandTour = tour))
+        }
+        // On the pad, asleep or awake, with nothing up, so only the page's own two seconds are waited for.
+        suspend fun opens(within: Long = 4): Boolean {
+            val until = System.nanoTime() + within * 1_000_000_000L
+            while (!hud.tourOpen && System.nanoTime() < until) { hud.banner = null; call(app, "frameTick"); delay(10) }
+            return hud.tourOpen
+        }
+        suspend fun flying() = withTimeout(60_000) {
+            fun down() = app.session!!.controlledGrounded || app.session!!.controlledParked
+            while (app.padMode() != com.rm.apogee.input.PadMode.FLIGHT || !hud.nothingUp || !down()) { hud.banner = null; call(app, "frameTick"); delay(10) }
+        }
+        flying()
+        suspend fun again() {
+            app.navigateTo(AppScreen.MENU)
+            assertFalse(hud.tourOpen)
+            app.navigateTo(AppScreen.FLIGHT)
+            groundReady(app.session!!)
+            flying()
+        }
+        fun state() = "grounded=${app.session!!.controlledGrounded} parked=${app.session!!.controlledParked} up=${hud.nothingUp} speed=${hud.telemetry.surfaceSpeed} height=${hud.telemetry.heightAboveGround}"
+
+        earn(null)
+        assertFalse("nothing earned", opens())
+        // Earned with the flight menu up, then left.
+        hud.exitMenuOpen = true
+        earn(3)
+        assertFalse("over the flight menu", opens())
+        again()
+        earn(3)
+        assertTrue("at the next flight: ${state()}", opens(30))
+        assertTrue(hud.closePanel())
+        assertFalse("a second time", opens())
+        earn(4)
+        assertFalse("for no better a medal", opens())
+        again()
+        earn(4)
+        assertFalse("again after leaving", opens())
+        earn(5)
+        assertTrue("for silver: ${state()}", opens(30))
+        // Reverted to before it, then earned again.
+        earn(null)
+        call(app, "frameTick")
+        assertFalse("taken back while it's open", hud.tourOpen)
+        earn(3)
+        assertTrue("earned again: ${state()}", opens(30))
+        assertTrue(host.settings.toursShown.endsWith("=${com.rm.apogee.core.career.Grade.BRONZE.ordinal}"))
     }
 
     @Test fun aKeyboardsKeysHaveTheBrowsersNames() {

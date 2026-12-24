@@ -103,7 +103,9 @@ Drag to look around, use the wheel to zoom, and right-drag to pan in the Vehicle
 | Z, X | full throttle, and off |
 | Space | stage |
 | M | the map |
+| P | plan a burn, on the map |
 | C | the camera: free, chase, cockpit or locked |
+| O | what the navball goes by |
 | V | steer by the screen or by the craft's nose |
 | T | stability assist, held for what it holds |
 | R | thrusters |
@@ -120,6 +122,18 @@ Drag to look around, use the wheel to zoom, and right-drag to pan in the Vehicle
 | Esc | back, or the flight menu |
 
 On foot, Space jumps, B boards and G grabs a ladder or lets go.
+
+To plan a burn from the keyboard or a controller, press P or R3 on the map:
+
+| | keyboard | controller |
+|---|---|---|
+| move the marker, or change the picked line | left and right | D-pad or left stick |
+| pick what to do, or a line of the burn | up and down | D-pad or left stick |
+| next thing on the map, or a finer or coarser step | Q and E | L1 and R1 |
+| do it | Enter | A |
+| done | Esc | B |
+
+Press it again with a burn open to get the marker back. Enter or A on the map opens what's in the middle.
 
 ## Playing with a controller
 
@@ -138,11 +152,11 @@ You can use a gamepad on Android, on the desktop and in a browser, including a h
 | D-pad up and down | zoom |
 | D-pad left and right | time warp |
 | L3 | thrusters |
-| R3 | the camera |
+| R3 | the camera, held for what the navball goes by |
 | Select | gear and legs |
 | Start | the flight menu |
 
-On foot, A jumps, B grabs a ladder, X boards and Select plants a flag. In the water the triggers swim down and up. On the map, both sticks turn the view, the triggers zoom, A picks what's in the middle, X focuses the next object and B or Y returns to flight. In the menus, the D-pad moves, A picks and B goes back. Change the gameplay buttons and stick roles in Settings, under Controls, then Controller buttons. In a browser, press a button first so the page can see the controller.
+On foot, A jumps, B grabs a ladder, X boards and Select plants a flag. In the water the triggers swim down and up. On the map, both sticks turn the view, the triggers zoom, A picks what's in the middle, X focuses the next object, R3 plans a burn and B or Y returns to flight. In the menus, the D-pad moves, A picks and B goes back. Change the gameplay buttons and stick roles in Settings, under Controls, then Controller buttons. In a browser, press a button first so the page can see the controller.
 
 ## Building it
 

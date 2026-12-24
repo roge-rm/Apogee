@@ -79,11 +79,10 @@ class Program(val tree: TechTree = TechTree.stock) {
     // --- crediting -------------------------------------------------------------
 
     /**
-     * [vessel]'s owner did [feat], scoring [value] in its metric. Pays for the grade earned, minus
-     * what a lower grade already paid.
+     * [owner], who flies [vessel] unless said otherwise, did [feat], scoring [value] in its metric.
+     * Pays for the grade earned, minus what a lower grade already paid.
      */
-    internal fun award(world: World, vessel: Vessel, feat: Feat, value: Double = 0.0) {
-        val owner = vessel.owner
+    internal fun award(world: World, vessel: Vessel, feat: Feat, value: Double = 0.0, owner: String = vessel.owner) {
         if (owner.isBlank() || owner == World.WORLD_OWNER) return
         val state = careerOf(owner)
         val grade = feat.gradeFor(value)
@@ -92,6 +91,18 @@ class Program(val tree: TechTree = TechTree.stock) {
         val pay = Insight.worth(feat, grade) - (had?.let { Insight.worth(feat, it) } ?: 0)
         put(state.copy(insight = state.insight + pay, feats = state.feats + (feat.id to grade.ordinal)))
         world.raise(WorldEvent.FeatEarned(owner, feat.title, if (feat.graded) grade.title else "", pay, vessel.id))
+    }
+
+    /**
+     * [owner]'s crew member [who] finished [trip], from Terra and home in [vessel]. With enough worlds
+     * it's a Grand Tour, and the best one is kept, with [design] for its picture.
+     */
+    internal fun toured(world: World, vessel: Vessel, owner: String, who: String, trip: TripEntry, design: CraftDesign?) {
+        if (trip.worlds.size < GrandTour.LEAST || owner.isBlank() || owner == World.WORLD_OWNER) return
+        award(world, vessel, Feat.GRAND_TOUR, trip.worlds.size.toDouble(), owner)
+        val tour = GrandTour(trip.worlds, trip.seconds, trip.at, who, trip.craft, design)
+        val state = careerOf(owner)
+        if (tour.beats(state.grandTour)) put(state.copy(grandTour = tour))
     }
 
     /**
@@ -108,7 +119,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         put(state.copy(insight = state.insight + pay, visits = state.visits + "$body:${visit.id}"))
         val name = world.system.bodies[body]?.displayName ?: body
         if (firsts.none { it.bodyId == body && it.visit == visit.id }) {
-            firsts.add(WorldFirst(body, visit.id, owner, vessel.ownerName, world.time))
+            firsts.add(WorldFirst(body, visit.id, owner, vessel.ownerName, world.dateFor(vessel, world.time)))
         }
         world.raise(WorldEvent.FeatEarned(owner, "$name ${visit.title}", "", pay, vessel.id))
     }
@@ -133,6 +144,7 @@ class Program(val tree: TechTree = TechTree.stock) {
             launchMass = vessel.body.mass, parts = vessel.defs.size,
             // It's as full as built, so only more counts as a top-up.
             propellant = vessel.amountOf(com.rm.apogee.core.part.ResourceType.PROPELLANT),
+            rules = FlightLog.RULES,
         )
     }
 
@@ -140,6 +152,21 @@ class Program(val tree: TechTree = TechTree.stock) {
     fun steppedOut(suit: Vessel, craft: Vessel) {
         launched(suit)
         suit.log?.stepped = listOf(craft.id.raw)
+    }
+
+    /**
+     * [vessel] is docking to [base], which stands on its world, so it has landed there. Not on a
+     * runway, whatever it is.
+     */
+    fun dockedDown(world: World, vessel: Vessel, base: Vessel) {
+        val log = vessel.log ?: return
+        if (!log.airborne || log.resting) return
+        val attractor = world.attractorFor(vessel)
+        log.resting = true
+        if (commandIntact(vessel)) {
+            settle(world, vessel, log, attractor, attractor.id == SolarSystem.HOMEWORLD_ID, isSuit(vessel), horizontal = false, down = !base.afloat, wet = base.afloat)
+        }
+        log.airborne = false
     }
 
     /**
@@ -179,7 +206,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         val log = vessel.log ?: return
         if (!world.isDebris(piece)) {
             fun logOf(owner: String) = (if (owner == vessel.owner) log else log.guests[owner])?.duplicate()?.also { it.guests.clear() }
-            val own = logOf(piece.owner) ?: FlightLog(launchMass = log.launchMass)
+            val own = logOf(piece.owner) ?: FlightLog(launchMass = log.launchMass, rules = FlightLog.RULES)
             if (piece.owner != vessel.owner) {
                 // Flown by someone else since it docked, so nothing half done carries over.
                 own.airborne = log.airborne
@@ -191,6 +218,7 @@ class Program(val tree: TechTree = TechTree.stock) {
                 own.floatFrom = Double.NaN
                 own.wetAt = -1.0
                 own.stagePending = false
+                own.clearHits()
                 own.onRunway = log.onRunway
             }
             own.parts = piece.defs.size
@@ -241,7 +269,7 @@ class Program(val tree: TechTree = TechTree.stock) {
     private fun startedLike(vessel: Vessel, other: FlightLog) = FlightLog(
         launchMass = vessel.body.mass, parts = vessel.defs.size,
         propellant = vessel.amountOf(com.rm.apogee.core.part.ResourceType.PROPELLANT),
-        airborne = other.airborne, resting = other.resting,
+        airborne = other.airborne, resting = other.resting, rules = FlightLog.RULES,
     )
 
     private val scratch = Vec3()
@@ -265,9 +293,10 @@ class Program(val tree: TechTree = TechTree.stock) {
         for (vessel in world.vessels.toList()) {
             if (vessel.anchored) continue
             val log = vessel.log ?: continue
-            // Asleep and counted means nothing's happening. Asleep before its landing was counted
-            // still needs a look.
-            if (vessel.dormant && log.resting) continue
+            // A quake or a wave still counts up once it has settled down again.
+            // Asleep and counted, or asleep in the air, nothing's happening. Asleep before its landing
+            // was counted still needs a look.
+            if (vessel.dormant && !log.riding && (log.resting || !(isDown(vessel) || onWater(vessel)))) continue
             look(world, vessel, log)
         }
     }
@@ -287,21 +316,21 @@ class Program(val tree: TechTree = TechTree.stock) {
 
     private fun skies(
         world: World, vessel: Vessel, log: FlightLog, attractor: com.rm.apogee.core.orbit.CelestialBody,
-        home: Boolean, grounded: Boolean, height: Double, altitude: Double, speed: Double, dt: Double,
+        home: Boolean, grounded: Boolean, height: Double, altitude: Double, speed: Double, dt: Double, now: Double,
     ) {
         val rotors = vessel.defs.indices.any { vessel.defs[it].module<com.rm.apogee.core.part.Rotor>()?.tail == false && vessel.engineOutput[it] > 0.0 }
         val gas = vessel.defs.any { it.hasModule<com.rm.apogee.core.part.LiftGas>() }
         val aloft = !grounded && attractor.atmosphere != null
         // Held still over a spot by hand for half a minute.
         if (aloft && rotors && height > HOVER_HEIGHT && !vessel.control.keeping) {
-            attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(world.time), hoverPoint)
+            attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(now), hoverPoint)
             if (log.hoverSince < 0.0 || hoverPoint.distanceTo(log.hoverSpot) > HOVER_LOST) {
                 log.hoverSpot.setTo(hoverPoint)
-                log.hoverSince = world.time
+                log.hoverSince = now
                 log.hoverWorst = 0.0
             } else {
                 log.hoverWorst = maxOf(log.hoverWorst, hoverPoint.distanceTo(log.hoverSpot))
-                if (world.time - log.hoverSince >= HOVER_TIME) award(world, vessel, Feat.HOVER, log.hoverWorst)
+                if (now - log.hoverSince >= HOVER_TIME) award(world, vessel, Feat.HOVER, log.hoverWorst)
             }
         } else {
             log.hoverSince = -1.0
@@ -317,7 +346,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         }
         if (aloft && gas) {
             log.floated += speed * dt
-            if (log.floated >= LONG_FLOAT) award(world, vessel, Feat.LONG_FLOAT, log.floated / 1000.0)
+            if (log.floated >= LONG_FLOAT) award(world, vessel, Feat.LONG_FLOAT, shortOfGold(Feat.LONG_FLOAT, log.floated / 1000.0))
         }
         if (aloft && !home && (rotors || gas)) award(world, vessel, Feat.ALIEN_SKIES)
     }
@@ -332,17 +361,21 @@ class Program(val tree: TechTree = TechTree.stock) {
         val attractor = world.attractorFor(vessel)
         val position = vessel.body.position
         val home = attractor.id == SolarSystem.HOMEWORLD_ID
-        attractor.toBodyFixed(position, attractor.rotationAt(world.time), scratch).normalizeInPlace()
+        // Its own clock, which is ahead of the world's in a warp bubble.
+        val now = world.clockOf(vessel)
+        log.renew(home)
+        attractor.toBodyFixed(position, attractor.rotationAt(now), scratch).normalizeInPlace()
         val height = attractor.heightAboveTerrain(position, scratch)
         val altitude = attractor.altitudeOf(position)
         attractor.surfaceVelocityAt(position, scratch2)
         val speed = scratch2.subInPlace(vessel.body.linearVelocity).length
-        val dt = if (log.lookedAt < 0.0) 0.0 else (world.time - log.lookedAt).coerceIn(0.0, 60.0)
-        log.lookedAt = world.time
+        val dt = if (log.lookedAt < 0.0) 0.0 else (now - log.lookedAt).coerceIn(0.0, 60.0)
+        log.lookedAt = now
         // Down, by how long it's been down, since touching the ground flickers at rest.
-        val down = vessel.touchingGround || vessel.groundedSeconds > 0.0
+        val down = isDown(vessel)
         val wet = onWater(vessel)
-        val grounded = down || wet || vessel.dormant
+        // Asleep isn't always down: a balloon or a platform can sleep in the air.
+        val grounded = down || wet
         val working = commandIntact(vessel)
         val suit = isSuit(vessel)
         val horizontal = vessel.design.orientation == CraftOrientation.HORIZONTAL
@@ -378,7 +411,8 @@ class Program(val tree: TechTree = TechTree.stock) {
             else if (vessel.sailFill.any { it > 0.0 }) log.underSail += speed * dt
             if (log.underSail >= UNDER_SAIL) award(world, vessel, Feat.UNDER_SAIL, log.underSail / 1000.0)
             if (log.underSail >= TALL_SHIP && vessel.body.mass >= TALL_SHIP_MASS) award(world, vessel, Feat.TALL_SHIP)
-            if (log.sailed >= BLUE_WATER) award(world, vessel, Feat.BLUE_WATER)
+            if (log.deepSailed < BLUE_WATER && attractor.terrain?.let { it.elevation(scratch) < -BLUE_WATER_DEPTH } == true) log.deepSailed += speed * dt
+            if (log.deepSailed >= BLUE_WATER) award(world, vessel, Feat.BLUE_WATER)
             // Towing: its line pulling on a heavy craft.
             val line = world.lineOf(vessel)
             val towing = line?.b?.let { world.vessel(it) }
@@ -387,15 +421,22 @@ class Program(val tree: TechTree = TechTree.stock) {
         }
         when {
             wet -> log.sailed += speed * dt
-            down && hasWheels(vessel) && upright(vessel, attractor) -> log.driven += speed * dt
+            down && hasWheels(vessel) && upright(vessel, attractor) -> {
+                log.driven += speed * dt
+                if (speed > ROAD_FAST) log.drivenFast += speed * dt
+            }
             !grounded && horizontal && attractor.atmosphere != null && altitude < attractor.atmosphereHeight -> log.flown += speed * dt
         }
-        if (home && log.driven >= ROAD_TRIP) award(world, vessel, Feat.ROAD_TRIP, log.driven / 1000.0)
+        if (home && log.driven >= ROAD_TRIP) {
+            award(world, vessel, Feat.ROAD_TRIP, maxOf(shortOfGold(Feat.ROAD_TRIP, log.driven / 1000.0), log.drivenFast / 1000.0))
+        }
         if (!home && log.driven >= OFF_WORLD_DRIVE) award(world, vessel, Feat.ROVER_OFF_WORLD, log.driven / 1000.0)
         if (!home && wet && log.sailed >= ALIEN_SAIL) award(world, vessel, Feat.ALIEN_SEA)
 
+        hits(world, vessel, log, attractor, down, wet, working, suit, horizontal, height, speed, dt, now)
+
         // Rotors and gas: hovering by hand, rising on gas, floating far, and other worlds' air.
-        skies(world, vessel, log, attractor, home, grounded, height, altitude, speed, dt)
+        skies(world, vessel, log, attractor, home, grounded, height, altitude, speed, dt, now)
 
         // Aircraft: fast and high.
         if (horizontal && !grounded && attractor.atmosphere != null) {
@@ -455,8 +496,8 @@ class Program(val tree: TechTree = TechTree.stock) {
 
         // Uncrewed probes relayed from beyond the Moon.
         if (!vessel.hasCrew() && vessel.signalPath.isNotEmpty()) {
-            val out = world.system.positionOf(attractor.id, world.time).addInPlace(position)
-                .subInPlace(world.system.positionOf(SolarSystem.HOMEWORLD_ID, world.time)).length
+            val out = world.system.positionOf(attractor.id, now).addInPlace(position)
+                .subInPlace(world.system.positionOf(SolarSystem.HOMEWORLD_ID, now)).length
             val moon = world.system.bodies["luna"]?.orbit?.semiMajorAxis ?: Double.MAX_VALUE
             if (out > moon) award(world, vessel, Feat.RELAY)
         }
@@ -473,8 +514,8 @@ class Program(val tree: TechTree = TechTree.stock) {
 
         // Came down on water at the end of a flight. It's a splashdown once in the sea for a while,
         // even if waves or a dragging chute never let it lie still.
-        if (wet && log.airborne) { if (log.wetAt < 0.0) log.wetAt = world.time } else log.wetAt = -1.0
-        val splashedDown = log.wetAt >= 0.0 && world.time - log.wetAt > SPLASHDOWN
+        if (wet && log.airborne) { if (log.wetAt < 0.0) log.wetAt = now } else log.wetAt = -1.0
+        val splashedDown = log.wetAt >= 0.0 && now - log.wetAt > SPLASHDOWN
 
         underSea(world, vessel, log, attractor, home, down)
 
@@ -499,7 +540,7 @@ class Program(val tree: TechTree = TechTree.stock) {
             if (!home && vessel.hasCrew()) award(world, vessel, Feat.ALIEN_DEEP)
             val terrain = attractor.terrain
             if (terrain != null) {
-                attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(world.time), scratch)
+                attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(world.clockOf(vessel)), scratch)
                 // Height over the floor, from the terrain's own height under water.
                 val floor = attractor.altitudeOf(vessel.body.position) - terrain.elevation(scratch)
                 if (floor < VENT_HEIGHT && terrain.ventField(scratch) > VENT_FIELD) award(world, vessel, Feat.VENTS)
@@ -529,7 +570,7 @@ class Program(val tree: TechTree = TechTree.stock) {
         if (key in state.visits) return
         put(state.copy(insight = state.insight + wonder.insight, visits = state.visits + key))
         if (firsts.none { it.bodyId == wonder.id && it.visit == WONDER }) {
-            firsts.add(WorldFirst(wonder.id, WONDER, owner, vessel.ownerName, world.time))
+            firsts.add(WorldFirst(wonder.id, WONDER, owner, vessel.ownerName, world.dateFor(vessel, world.time)))
         }
         world.raise(WorldEvent.FeatEarned(owner, wonder.name, FOUND, wonder.insight, vessel.id))
     }
@@ -537,6 +578,14 @@ class Program(val tree: TechTree = TechTree.stock) {
     /** [vessel] has come to rest on [attractor], so score the flight that brought it. */
     private fun settle(world: World, vessel: Vessel, log: FlightLog, attractor: CelestialBody, home: Boolean, suit: Boolean, horizontal: Boolean, down: Boolean, wet: Boolean) {
         if (suit) return
+        if (down && horizontal && log.airborne && vessel.hasCrew() && world.flown(vessel) && nobodyLost(world, log)) {
+            if (log.hailSeconds >= HAIL_TIME) award(world, vessel, Feat.HAIL_RUN)
+            if (log.stormWind >= STORM_WIND) award(world, vessel, Feat.STORM_LANDING, log.stormWind)
+        }
+        log.hailSeconds = 0.0
+        log.stormWind = 0.0
+        log.clearHitCrew()
+        if (log.floated >= Feat.LONG_FLOAT.gold * 1000.0) award(world, vessel, Feat.LONG_FLOAT, log.floated / 1000.0)
         if (home) {
             val crewed = vessel.hasCrew()
             if (crewed && log.peak > HOP) award(world, vessel, Feat.HOP)
@@ -550,21 +599,25 @@ class Program(val tree: TechTree = TechTree.stock) {
             // Down on the deck of a craft afloat, having flown there.
             val deck = vessel.standingOn
             if (down && horizontal && crewed && log.peak > FLIGHT_HEIGHT && deck != null && (deck.buoyed || deck.afloat)) award(world, vessel, Feat.DECK_LANDING)
-            if (horizontal && log.flown >= LONG_HAUL && down) award(world, vessel, Feat.LONG_HAUL, log.flown / 1000.0)
+            if (horizontal && log.flown >= LONG_HAUL && down) {
+                award(world, vessel, Feat.LONG_HAUL, (log.flown / 1000.0).let { if (runway) it else shortOfGold(Feat.LONG_HAUL, it) })
+            }
             if (wet && log.sailed >= SEAWORTHY && nearHarbour(world, vessel)) award(world, vessel, Feat.SEAWORTHY)
             log.landedOn.clear()
             return
         }
-        if (!down && !vessel.dormant) return
+        if (!down) return
         // It has to have landed there, not launched from a base's pad.
         if (!log.airborne) return
         award(world, vessel, Feat.TOUCHDOWN)
         visit(world, vessel, attractor.id, Visit.LAND)
         if (attractor.id !in log.landedOn) log.landedOn.add(attractor.id)
         // Next to something already there: a flag, a base or another craft.
-        val position = vessel.body.position
+        // By where each is on the ground, since their clocks can differ.
+        fun spot(of: Vessel) = attractor.toBodyFixed(of.body.position, attractor.rotationAt(world.clockOf(of)), Vec3())
+        val here = spot(vessel)
         val nearest = world.vessels.filter { it !== vessel && it.referenceBodyId == vessel.referenceBodyId && !world.isDebris(it) }
-            .minOfOrNull { it.body.position.distanceTo(position) }
+            .minOfOrNull { spot(it).distanceTo(here) }
         if (nearest != null && nearest < PRECISION) award(world, vessel, Feat.PRECISION_LANDING, nearest)
     }
 
@@ -604,6 +657,8 @@ class Program(val tree: TechTree = TechTree.stock) {
     private fun clearance(body: CelestialBody): Double =
         maxOf(body.atmosphere?.let { body.atmosphereHeight } ?: 0.0, body.terrain?.maxElevation ?: 0.0)
 
+    private fun isDown(vessel: Vessel): Boolean = vessel.touchingGround || vessel.groundedSeconds > 0.0
+
     /** On the sea: riding it asleep, or held up by it awake. */
     private fun onWater(vessel: Vessel): Boolean = vessel.afloat || (vessel.buoyed && !vessel.touchingGround)
 
@@ -636,15 +691,131 @@ class Program(val tree: TechTree = TechTree.stock) {
     /** On tarmac (runway or road). The pad's concrete doesn't count. */
     private fun onRunway(world: World, vessel: Vessel, attractor: CelestialBody): Boolean {
         val terrain = attractor.terrain ?: return false
-        val d = attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(world.time), Vec3()).normalizeInPlace()
+        val d = attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(world.clockOf(vessel)), Vec3()).normalizeInPlace()
         // The paved surface, not the ground under it.
         return terrain.material(d, terrain.elevation(d), 0.0) == SurfaceMaterial.ASPHALT
+    }
+
+    /** [value], held just under [feat]'s gold until what gold asks for is done. */
+    private fun shortOfGold(feat: Feat, value: Double): Double = minOf(value, feat.gold * 0.999)
+
+    private val shakeScratch = Vec3()
+
+    /**
+     * What the weather and quakes do to a craft someone is flying with crew aboard, by what the
+     * simulation has at its spot now. Hail and hurricanes count once it lands, in [settle].
+     */
+    private fun hits(
+        world: World, vessel: Vessel, log: FlightLog, attractor: CelestialBody, down: Boolean, wet: Boolean,
+        working: Boolean, suit: Boolean, horizontal: Boolean, height: Double, speed: Double, dt: Double, now: Double,
+    ) {
+        if (suit) return
+        // Off the ground again, so that was no landing.
+        if (!down && log.stormWind > 0.0) {
+            log.stormWind = 0.0
+            log.clearHitCrew()
+        }
+        val flown = !vessel.dormant && working && vessel.hasCrew() && world.flown(vessel)
+        attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(now), scratch).normalizeInPlace()
+        val weather = world.weatherFor(attractor)
+        if (flown && horizontal && weather != null) {
+            if (!down && !wet && height > LIFTOFF && vessel.air.hail >= HAIL_THICK) {
+                hit(vessel, log)
+                log.hailSeconds += dt
+            }
+            // The wind as it touches down and rolls out.
+            if (down && log.airborne && log.peak > FLIGHT_HEIGHT && weather.hurricaneModel.calm(scratch, now) > 0.0) {
+                hit(vessel, log)
+                log.stormWind = maxOf(log.stormWind, vessel.air.wind.length)
+            }
+        }
+        if (flown && down && hasWheels(vessel) && upright(vessel, attractor) && vessel.air.dust >= DUST_THICK) {
+            hit(vessel, log)
+            log.dustDriven += speed * dt
+        }
+        if (log.dustDriven >= DUST_DRIVE && flown && down && speed < REST && upright(vessel, attractor)) {
+            if (nobodyLost(world, log)) award(world, vessel, Feat.DUST_DRIVE)
+            log.dustDriven = 0.0
+            log.clearHitCrew()
+        }
+        quake(world, vessel, log, attractor, down, flown, now, fresh = dt == 0.0)
+        wave(world, vessel, log, attractor, wet, flown, now)
+    }
+
+    /** Standing through a quake: scored by its worst shaking once it's been still for [QUAKE_OVER]. */
+    private fun quake(world: World, vessel: Vessel, log: FlightLog, attractor: CelestialBody, down: Boolean, flown: Boolean, now: Double, fresh: Boolean) {
+        if (vessel.design.orientation != CraftOrientation.VERTICAL) return
+        val quakes = world.quakesFor(attractor)
+        var shaking = 0.0
+        if (quakes != null && quakes.live(now)) {
+            attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(now), scratch).normalizeInPlace()
+            quakes.shake(scratch, now, shakeScratch)
+            shaking = quakes.level() / (attractor.gravitationalParameter / vessel.body.position.lengthSq) * 100.0
+        }
+        if (shaking >= QUAKE_LEAST) {
+            // It has to have been standing there as the shaking came. A piece of something the quake
+            // broke, or a craft that came down in it, wasn't.
+            val came = !fresh && down && (log.quakeAt < 0.0 || now - log.quakeAt >= QUAKE_OVER)
+            log.quakeAt = now
+            if (flown && log.quakeWorst == 0.0 && came) {
+                hit(vessel, log)
+                log.quakeParts = vessel.defs.size
+                log.quakeBroken = vessel.broken.count { it }
+                log.quakeWorst = shaking
+            }
+            if (flown && log.quakeWorst > 0.0) {
+                hit(vessel, log)
+                log.quakeWorst = maxOf(log.quakeWorst, shaking)
+            }
+        }
+        if (log.quakeWorst == 0.0) return
+        if (!down || !upright(vessel, attractor) || vessel.defs.size < log.quakeParts || vessel.broken.count { it } > log.quakeBroken) log.quakeWorst = -1.0
+        if (now - log.quakeAt < QUAKE_OVER) return
+        if (log.quakeWorst > 0.0 && vessel.hasCrew() && world.flown(vessel) && nobodyLost(world, log)) award(world, vessel, Feat.STAND_FAST, log.quakeWorst)
+        log.quakeWorst = 0.0
+        log.clearHitCrew()
+    }
+
+    /** Afloat as a tsunami passes: scored by its crest once the water has dropped to half of it. */
+    private fun wave(world: World, vessel: Vessel, log: FlightLog, attractor: CelestialBody, wet: Boolean, flown: Boolean, now: Double) {
+        val weather = world.weatherFor(attractor)
+        val terrain = attractor.terrain
+        if (weather == null || terrain == null || !wet) return
+        var high = 0.0
+        attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(now), scratch).normalizeInPlace()
+        val passing = weather.tsunamiPassing(scratch, now)
+        // One it didn't come through is over for it, whatever crests are left.
+        if (log.waveWorst < 0.0) {
+            if (!passing) log.waveWorst = 0.0
+            return
+        }
+        if (passing) high = weather.tsunamiHeight(scratch, now, terrain.elevation(scratch))
+        if (high >= WAVE_LEAST && flown && world.depthOf(vessel) < DIVED) {
+            hit(vessel, log)
+            log.waveWorst = maxOf(log.waveWorst, high)
+        }
+        if (log.waveWorst <= 0.0) return
+        val lost = !upright(vessel, attractor) || !commandIntact(vessel) || !vessel.hasCrew() || !nobodyLost(world, log)
+        if (!lost && high > log.waveWorst / 2.0) return
+        if (!lost && world.flown(vessel)) award(world, vessel, Feat.RIDE_THE_WAVE, log.waveWorst)
+        log.waveWorst = if (lost) -1.0 else 0.0
+        log.clearHitCrew()
+    }
+
+    private fun hit(vessel: Vessel, log: FlightLog) {
+        for (seat in vessel.crew) for (id in seat) if (id !in log.hitCrew) log.hitCrew += id
+    }
+
+    /** Whether everyone aboard when it was hit is still in a seat or a suit somewhere, or back home. */
+    private fun nobodyLost(world: World, log: FlightLog): Boolean = log.hitCrew.all { id ->
+        world.crew[id]?.status == com.rm.apogee.core.crew.CrewStatus.AVAILABLE ||
+            world.vessels.any { v -> v.crew.indices.any { id in v.crew[it] && !v.isBroken(it) } }
     }
 
     private fun nearHarbour(world: World, vessel: Vessel): Boolean {
         val site = World.launchSites.firstOrNull { it.id == "harbour" } ?: return false
         val body = world.system.body(site.bodyId)
-        val at = body.rotationAt(world.time).rotate(SolarSystem.surfaceDirection(site.latitude, site.longitude)).mulInPlace(body.radius)
+        val at = body.rotationAt(world.clockOf(vessel)).rotate(SolarSystem.surfaceDirection(site.latitude, site.longitude)).mulInPlace(body.radius)
         return at.distanceTo(vessel.body.position) < HARBOUR_REACH
     }
 
@@ -672,14 +843,17 @@ class Program(val tree: TechTree = TechTree.stock) {
         /** Seconds in the sea after coming down that make a splashdown, drifting or not. */
         const val SPLASHDOWN = 3.0
 
-        const val ROAD_TRIP = 10_000.0
-        const val OFF_WORLD_DRIVE = 2_000.0
+        const val ROAD_TRIP = 3_000.0
+        /** Over this, in m/s, a drive counts toward the Road Trip's gold. */
+        const val ROAD_FAST = 12.0
+        const val OFF_WORLD_DRIVE = 1_000.0
         const val ALIEN_SAIL = 100.0
-        const val SEAWORTHY = 5_000.0
-        const val UNDER_SAIL = 1_000.0
-        /** Blue water distance and Tall Ship distance in metres, and Tall Ship mass in kg. */
-        const val BLUE_WATER = 50_000.0
-        const val TALL_SHIP = 5_000.0
+        const val SEAWORTHY = 1_500.0
+        const val UNDER_SAIL = 500.0
+        /** Blue water distance and depth and Tall Ship distance in metres, and Tall Ship mass in kg. */
+        const val BLUE_WATER = 2_000.0
+        const val BLUE_WATER_DEPTH = 200.0
+        const val TALL_SHIP = 1_000.0
         const val TALL_SHIP_MASS = 20_000.0
         /** Under Tow distance in metres and towed mass in kg. */
         const val UNDER_TOW = 1_000.0
@@ -695,8 +869,25 @@ class Program(val tree: TechTree = TechTree.stock) {
 
         /** Metres risen on gas alone, and floated across, for their feats. */
         const val UP_AND_AWAY = 1_000.0
-        const val LONG_FLOAT = 20_000.0
-        const val LONG_HAUL = 100_000.0
+        const val LONG_FLOAT = 4_000.0
+        const val LONG_HAUL = 40_000.0
+        /** How thick hail (0..1) has to be to count as flying through it, and for how many seconds. */
+        const val HAIL_THICK = 0.3
+        const val HAIL_TIME = 10.0
+
+        /** The least wind in m/s for a [Feat.STORM_LANDING]. */
+        const val STORM_WIND = 10.0
+
+        /** How thick dust (0..1) has to be, and metres to drive in it. */
+        const val DUST_THICK = 0.2
+        const val DUST_DRIVE = 1_000.0
+
+        /** The least shaking that counts, in % of the world's gravity, and seconds still before it's over. */
+        const val QUAKE_LEAST = 5.0
+        const val QUAKE_OVER = 5.0
+
+        /** The least tsunami that counts, in metres above the sea. It's enough to move a boat in shallow water. */
+        const val WAVE_LEAST = 1.0
         const val HARBOUR_REACH = 400.0
 
         /**

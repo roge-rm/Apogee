@@ -45,6 +45,9 @@ class PadBindingsTest {
         assertEquals(PadAction.FLAPS, read.action(PadLayer.FLYING, PadButton.Y))
         assertEquals(PadAction.STAGE, read.action(PadLayer.FLYING, PadButton.A))
         assertEquals(PadBindings.RETROID_MINI, PadBindings.parse(""))
+        // Saved with the camera on the map, where it did nothing.
+        assertEquals(PadAction.MAP_BURN, PadBindings.parse("m.r3=camera;f.r3=camera").action(PadLayer.MAP, PadButton.R3))
+        assertEquals(PadAction.CAMERA_MODE, PadBindings.parse("m.r3=camera;f.r3=camera").action(PadLayer.FLYING, PadButton.R3))
     }
 }
 
@@ -78,6 +81,69 @@ class PadInputTest {
     private fun frame(mode: PadMode = PadMode.FLIGHT, layer: PadLayer = PadLayer.FLYING, millis: Long = 16) {
         now += millis * 1_000_000L
         input.tick(now, mode, layer, target)
+    }
+
+    /** What a panel on the map was given. */
+    private class Panel(override var open: Boolean = false) : PadPanel {
+        val keys = ArrayList<com.rm.apogee.game.MapKey>()
+        var leaned = 0f
+        override fun press(key: com.rm.apogee.game.MapKey) { keys += key }
+        override fun release(key: com.rm.apogee.game.MapKey) {}
+        override fun tick(dt: Double, x: Float, y: Float) { leaned = x }
+    }
+
+    @Test
+    fun `a panel on the map has its buttons to itself, and the rest still work the map`() {
+        val panel = Panel(open = true)
+        fun map(millis: Long = 16) { now += millis * 1_000_000L; input.tick(now, PadMode.FLIGHT, PadLayer.MAP, target, panel) }
+        map()
+        for (button in PadInput.PANEL_KEYS.keys) { press(button, true); map(); map(); press(button, false); map() }
+        assertEquals(PadInput.PANEL_KEYS.values.toList(), panel.keys)
+        assertEquals("nothing else happened", emptyList<PadAction>(), target.actions)
+        assertTrue(target.zooms.isEmpty() && target.rolls.isEmpty())
+        // The left stick is the panel's, and the right one still turns the view.
+        state.leftX = 1f; input.update(state); map()
+        assertEquals(1f, panel.leaned, 0.01f)
+        assertEquals(0.0, target.looked.first, 0.0)
+        state.leftX = 0f; state.rightX = 1f; input.update(state); map()
+        assertTrue(target.looked.first > 0.0)
+        state.rightX = 0f
+        press(PadButton.R2, true); map(); press(PadButton.R2, false)
+        assertTrue(target.zooms.isNotEmpty())
+        press(PadButton.X, true); map(); press(PadButton.X, false)
+        assertEquals(listOf(PadAction.MAP_FOCUS), target.actions)
+    }
+
+    @Test
+    fun `a button held as the panel closes does nothing more till it's let go`() {
+        val panel = Panel(open = true)
+        fun map() { now += 16_000_000L; input.tick(now, PadMode.FLIGHT, PadLayer.MAP, target, panel) }
+        map()
+        press(PadButton.L1, true); map()
+        panel.open = false
+        map(); map()
+        assertTrue(target.rolls.isEmpty())
+        press(PadButton.L1, false); map()
+        press(PadButton.L1, true); map()
+        assertEquals(listOf(-1f), target.rolls)
+        // One down before it opens isn't a press in it.
+        panel.open = true
+        panel.keys.clear()
+        map()
+        assertTrue(panel.keys.isEmpty())
+        assertEquals("and it stops what it was doing", 0f, target.rolls.last(), 0f)
+    }
+
+    @Test
+    fun `the camera button changes the camera let go of, and the navball held`() {
+        frame()
+        press(PadButton.R3, true); frame(); press(PadButton.R3, false); frame()
+        assertEquals(listOf(PadAction.CAMERA_MODE), target.actions)
+        target.actions.clear()
+        press(PadButton.R3, true); frame()
+        repeat(100) { frame() }
+        press(PadButton.R3, false); frame()
+        assertEquals("on to the next while it's held", listOf(PadAction.NAV_FRAME, PadAction.NAV_FRAME), target.actions)
     }
 
     private fun press(button: PadButton, down: Boolean) {

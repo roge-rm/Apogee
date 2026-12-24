@@ -163,7 +163,7 @@ class LunaTutorialTest {
     private val huds = HashMap<String, HudState>()
     private fun (() -> HudState).remembered(name: String) = huds.getOrPut(name) { this() }
 
-    private class Files : Folder {
+    internal class Files : Folder {
         private val files = ConcurrentHashMap<String, String>()
         override fun read(name: String): String? = files[name]
         override fun names(): List<String> = files.keys.toList()
@@ -175,7 +175,7 @@ class LunaTutorialTest {
         override fun path(name: String) = name
     }
 
-    private class Host(override val scope: CoroutineScope) : AppHost {
+    internal class Host(override val scope: CoroutineScope) : AppHost {
         private val folders = ConcurrentHashMap<String, Folder>()
         override val settings = GameSettings(object : Preferences {
             private val values = ConcurrentHashMap<String, Any>()

@@ -967,6 +967,9 @@ class GameSession private constructor(
     /** Whether the flown craft is resting on the ground. */
     val controlledGrounded: Boolean get() = prediction.replica?.touchingGround == true
 
+    /** Whether it's asleep on the server. It isn't stepped here then, so nothing says it's on the ground. */
+    val controlledParked: Boolean get() = prediction.parked
+
     /** The world the flown craft is round and the one it targets, by id, or blank. */
     val controlledBody: String get() = prediction.replica?.referenceBodyId ?: ""
     val controlledTargetBody: String get() = localTargetBody
@@ -1147,6 +1150,9 @@ class GameSession private constructor(
     /** The burns the flown craft has, as far as this client knows: edited, or the server's. */
     fun burnsOf(focus: ClientVessel): List<com.rm.apogee.core.world.PlannedBurn> = editedBurns ?: focus.burns
 
+    /** Whether the flown craft has a burn planned. */
+    val hasBurn: Boolean get() = client.controlledVessel?.let { client.vessel(it) }?.let { burnsOf(it).isNotEmpty() } == true
+
     /** Autopilots, as asked for here. See [setAutopilot]. */
     @Volatile var localAutoBurn = false
         private set
@@ -1218,12 +1224,12 @@ class GameSession private constructor(
         val focus = client.controlledVessel?.let { client.vessel(it) } ?: return
         val burn = burnsOf(focus).firstOrNull() ?: return
         val duration = prediction.replica?.let { com.rm.apogee.core.world.Burns.duration(it, burn.deltaV) } ?: 0.0
-        warpTo(com.rm.apogee.core.world.Burns.startOf(burn, duration), "the burn")
+        warpTo(com.rm.apogee.core.world.Burns.startOf(burn, duration), "the burn", burnReadout?.lead ?: com.rm.apogee.core.world.Burns.WINDOW)
     }
 
-    /** Warps to a little before universe time [time], if that's far enough off. [label] says what's then, for the others. */
-    suspend fun warpTo(time: Double, label: String = "") {
-        val until = time - BURN_WARP_LEAD
+    /** Warps to [lead] seconds before universe time [time], if that's far enough off. [label] says what's then, for the others. */
+    suspend fun warpTo(time: Double, label: String = "", lead: Double = WARP_LEAD) {
+        val until = time - lead
         if (until > lastRenderTime + 5.0) client.send(Command.WarpTo(until, label))
     }
 
@@ -1289,7 +1295,12 @@ class GameSession private constructor(
         val auto: Boolean,
         /** Whether there's an autopilot to hand it to. A career has to unlock one. */
         val canAuto: Boolean = true,
-    )
+        /** How long before it starts a warp to it stops, in seconds, to turn onto it. */
+        val lead: Double = com.rm.apogee.core.world.Burns.WINDOW,
+    ) {
+        /** Far enough off to warp to. */
+        val canWarp: Boolean get() = startsIn > lead + 5.0
+    }
 
     @Volatile var burnReadout: BurnReadout? = null
         private set
@@ -1309,6 +1320,9 @@ class GameSession private constructor(
     )
 
     @Volatile var windowReadout: WindowReadout? = null
+
+    /** The weather setting of the world being flown in, or null before it has come. */
+    val weatherSetting: com.rm.apogee.core.weather.WeatherIntensity? get() = client.weather?.intensity
 
     /**
      * The next feat or visit the career credited, or a career refusal, to show once. Null for none.
@@ -1439,6 +1453,7 @@ class GameSession private constructor(
                 burn = burn,
                 left = left,
                 duration = duration,
+                lead = prediction.burnLead(burn).takeIf { !it.isNaN() } ?: com.rm.apogee.core.world.Burns.WINDOW,
                 apoapsis = after?.orbit?.let { if (it.isBound) it.apoapsis - attractor.radius else Double.POSITIVE_INFINITY } ?: Double.NaN,
                 periapsis = after?.orbit?.let { it.periapsis - attractor.radius } ?: Double.NaN,
                 meets = meets,
@@ -3199,26 +3214,29 @@ class GameSession private constructor(
     @Volatile private var mapChoices: List<MapPick> = emptyList()
     @Volatile private var selectedMapKey: String? = null
     @Volatile private var pathPick: MapPick? = null
+    /** Picked without touching the map, so it stays picked out of sight. */
+    @Volatile private var pickedUnseen = false
     @Volatile private var mapDensity = 1f
     private val mapGrab: Float get() = maxOf(MAP_GRAB_PIXELS, 24f * mapDensity)
 
-    private fun mapObjects(view: MapView): List<MapPick> = buildList {
+    /** What can be picked: all that's in sight, or with [unseen] everything on the map. */
+    private fun mapObjects(view: MapView, unseen: Boolean = false): List<MapPick> = buildList {
         add(MapPick("world:${view.bodyId}", system.body(view.bodyId).displayName, MapPickKind.WORLD, Vec3(), view.bodyId, radius = view.radius))
         for ((id, at, radius) in view.bodies) {
-            if (at.distanceTo(view.pivot) <= view.reach * MAP_LABEL_REACH && !hidden(view.camera, at, view.radius))
+            if (unseen || at.distanceTo(view.pivot) <= view.reach * MAP_LABEL_REACH && !hidden(view.camera, at, view.radius))
                 add(MapPick("world:$id", system.body(id).displayName, MapPickKind.WORLD, at, id, radius = radius))
         }
         for ((id, name, at) in view.places) {
-            if ((view.camera - at) dot at > 0.0)
+            if (unseen || (view.camera - at) dot at > 0.0)
                 add(MapPick("place:$id", if (name == UNFOUND_MARK) "Unexplored place" else name, MapPickKind.PLACE, at, view.bodyId, detail = id))
         }
         for (icon in view.icons) {
             val craft = client.vessel(icon.vesselId) ?: continue
-            if (hidden(view.camera, icon.at, view.radius)) continue
+            if (!unseen && hidden(view.camera, icon.at, view.radius)) continue
             add(MapPick("craft:${craft.id}", craft.name.ifBlank { "Debris" }, MapPickKind.CRAFT, icon.at, view.bodyId, craft.id))
         }
         for (mark in view.marks) {
-            if (hidden(view.camera, mark.at, view.radius)) continue
+            if (!unseen && hidden(view.camera, mark.at, view.radius)) continue
             val name = when (mark.kind) {
                 MarkKind.AP -> "Apoapsis"; MarkKind.PE -> "Periapsis"; MarkKind.BURN -> "Planned burn"
                 MarkKind.ENTER -> "Encounter: ${system.body(mark.bodyId).displayName}"
@@ -3238,7 +3256,7 @@ class GameSession private constructor(
 
     private fun resolvedMapPick(key: String): MapPick? {
         val view = mapView ?: return null
-        if (key != "path") return mapObjects(view).firstOrNull { it.key == key }
+        if (key != "path") return mapObjects(view, pickedUnseen).firstOrNull { it.key == key }
         val pick = pathPick ?: return null
         if (pick.bodyId != view.bodyId || view.times.size < 2 || pick.time !in view.times.first()..view.times.last()) return null
         val next = view.times.indexOfFirst { it >= pick.time }.coerceAtLeast(1)
@@ -3272,16 +3290,66 @@ class GameSession private constructor(
                 if (selected.canPlan && future > 1.0 && selected.kind != MapPickKind.BURN)
                     add(if (burnReadout == null) MapAction.ADD_BURN else MapAction.MOVE_BURN)
                 if (selected.kind == MapPickKind.BURN) { add(MapAction.EDIT_BURN); add(MapAction.DELETE_BURN) }
-                if (future > BURN_WARP_LEAD + 5.0) add(MapAction.WARP)
+                val canWarp = if (selected.kind == MapPickKind.BURN) burnReadout?.canWarp == true else future > WARP_LEAD + 5.0
+                if (canWarp) add(MapAction.WARP)
             }
             val distance = (selected.at.distanceTo(view.craft) - selected.radius).coerceAtLeast(0.0)
             return MapSelection(selected = selected, distance = distance, inSeconds = future, actions = actions)
         }
 
-    fun dismissMapSelection() { selectedMapKey = null; mapChoices = emptyList(); pathPick = null }
+    fun dismissMapSelection() { selectedMapKey = null; mapChoices = emptyList(); pathPick = null; pickedUnseen = false }
+
+    /** Puts a marker on the path to plan with: at the burn, or else the next mark. False with no path to plan on. */
+    fun placeMapMarker(): Boolean {
+        val view = mapView?.takeIf { mapMode && it.times.size > 1 } ?: return false
+        val soonest = lastRenderTime + MARKER_AHEAD
+        val marks = view.marks.filter { it.time in soonest..view.times.last() }
+        val time = marks.firstOrNull { it.kind == MarkKind.BURN }?.time
+            ?: marks.filter { it.kind == MarkKind.AP || it.kind == MarkKind.PE }.minOfOrNull { it.time }
+            ?: (view.times.first() + (view.times.last() - view.times.first()) * 0.1)
+        return markPath(view, time)
+    }
+
+    private fun markPath(view: MapView, time: Double): Boolean {
+        val soonest = maxOf(view.times.first(), lastRenderTime + MARKER_AHEAD)
+        if (soonest >= view.times.last()) return false
+        pathPick = MapPick("path", "Orbit point", MapPickKind.PATH, Vec3(), view.bodyId, time = time.coerceIn(soonest, view.times.last()), canPlan = true)
+        pickedUnseen = true
+        mapChoices = emptyList()
+        selectedMapKey = "path"
+        return true
+    }
+
+    /** Moves the marker along the path by [share] of it, from the picked mark if it's on one of those. */
+    fun slideMapMarker(share: Double) {
+        val view = mapView?.takeIf { it.times.size > 1 } ?: return
+        val from = selectedMapKey?.let { if (it == "path") pathPick?.time else resolvedMapPick(it)?.time }?.takeIf { it.isFinite() } ?: return
+        markPath(view, from + (view.times.last() - view.times.first()) * share)
+    }
+
+    /** Picks the next thing on the map ([by] 1) or the last (-1): marks in the order they come, then craft and worlds, nearest first, then places. */
+    fun stepMapSelection(by: Int) {
+        val view = mapView ?: return
+        val all = mapObjects(view, unseen = true).filter { it.vesselId < 0 || it.vesselId != client.controlledVessel }
+        fun away(pick: MapPick) = pick.at.distanceTo(view.craft) - pick.radius
+        val marks = all.filter { it.time > lastRenderTime }.sortedBy { it.time }
+        val order = marks + listOf(MapPickKind.CRAFT, MapPickKind.WORLD, MapPickKind.PLACE).flatMap { kind -> all.filter { it.kind == kind }.sortedBy(::away) }
+        if (order.isEmpty()) return
+        val at = order.indexOfFirst { it.key == selectedMapKey }
+        val next = when {
+            at >= 0 -> at + by
+            // From the marker, the marks either side of it.
+            selectedMapKey == "path" -> marks.count { it.time <= (pathPick?.time ?: 0.0) } - (if (by < 0) 1 else 0)
+            else -> if (by < 0) order.size - 1 else 0
+        }
+        pickedUnseen = true
+        mapChoices = emptyList()
+        selectedMapKey = order[next.mod(order.size)].key
+    }
 
     fun selectMapObject(key: String) {
         if (resolvedMapPick(key) == null) return
+        pickedUnseen = false
         selectedMapKey = key
         mapChoices = emptyList()
     }
@@ -3323,6 +3391,7 @@ class GameSession private constructor(
 
     /** Select markers first, then the visible orbit, then the disk of a world. */
     fun mapTap(x: Float, y: Float, width: Float, height: Float): Boolean {
+        pickedUnseen = false
         val view = mapView ?: return false
         val picker = picker(view, width, height)
         val objects = mapObjects(view)
@@ -5921,8 +5990,8 @@ class GameSession private constructor(
          */
         private const val BURN_SEND_NANOS = 200_000_000L
         private const val BURN_EDIT_HOLD_NANOS = 3_000_000_000L
-        /** Warping to a burn stops this many seconds before it, to turn onto it. */
-        private const val BURN_WARP_LEAD = 45.0
+        /** Warping to a place on the path stops this many seconds before it. A burn has its own, see [BurnReadout.lead]. */
+        private const val WARP_LEAD = 45.0
 
         /** Coming down means falling faster than this, in m/s. */
         private const val LANDING_FALLING = 1.0
@@ -6318,6 +6387,9 @@ class GameSession private constructor(
         /** Worlds within this many of the map's reach get marked and named. */
         private const val MAP_LABEL_REACH = 1.6
 
+        /** The nearest the map's marker comes, in seconds from now. */
+        private const val MARKER_AHEAD = 10.0
+
         /** How near and how lately a dropped piece is drawn for the server's craft to take its place. */
         private const val HANDOVER_REACH = 500.0
         private const val HANDOVER_NANOS = 1_000_000_000L
@@ -6609,6 +6681,9 @@ class GameSession private constructor(
             "portitor" to floatArrayOf(0.50f, 0.50f, 0.50f, 1f),
         )
         private val BODY_COLOUR = floatArrayOf(0.6f, 0.55f, 0.5f, 1f)
+
+        /** World [id]'s colour from far off, for a page. */
+        internal fun worldColour(id: String): FloatArray = BODY_COLOURS[id] ?: BODY_COLOUR
         private const val BODY_KEY = -78L
 
         /** The port a host listens on unless it's taken. */

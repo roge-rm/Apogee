@@ -88,6 +88,62 @@ class CrewTest {
         assertEquals("removed in orbit and not lost", CrewStatus.LOST, world.crew.getValue(second.id).status)
     }
 
+    /** [craft] with a pilot, removed: what became of them. The craft always goes. */
+    private fun removed(world: World, craft: Vessel): CrewStatus {
+        val pilot = world.recruit("p1")
+        craft.crew[0] = longArrayOf(pilot.id)
+        world.apply(Command.RemoveVessel(craft.id.raw))
+        assertNull(world.vessel(craft.id))
+        return world.crew.getValue(pilot.id).status
+    }
+
+    private fun reload(world: World) = World.default(catalog).also { it.restore(WorldStore.decode(kotlinx.serialization.json.Json { classDiscriminator = "type" }.encodeToString(WorldSave.serializer(), world.save()))) }
+
+    @Test
+    fun `asleep or founded in the air over Terra isn't home`() {
+        for (saved in listOf(false, true)) {
+            fun asSaved(world: World, craft: Vessel): Pair<World, Vessel> =
+                if (!saved) world to craft else reload(world).let { it to it.vessel(craft.id)!! }
+            fun check(what: String, home: Boolean, world: World, craft: Vessel) {
+                val (w, v) = asSaved(world, craft)
+                assertEquals("$what, saved=$saved", if (home) CrewStatus.AVAILABLE else CrewStatus.LOST, removed(w, v))
+            }
+            World.default(catalog).let { world ->
+                val ship = Aloft.spawn(world, StockCraft.zeppelin(catalog), 1_500.0)
+                ship.sleep(world.system.body("terra").rotationAt(world.time))
+                check("an airship asleep in the air", false, world, ship)
+            }
+            World.default(catalog).let { world ->
+                val platform = Aloft.spawn(world, StockCraft.skyPlatform(catalog), 150.0)
+                world.apply(Command.SetStationKeep(platform.id.raw, true))
+                Aloft.run(world, 20.0)
+                platform.wake()
+                assertTrue(world.anchor(platform))
+                val quad = world.spawnOnBasePad(StockCraft.quad(catalog), platform, platform.defs.indices.first { platform.defs[it].id == "deck-sky" })
+                Aloft.run(world, 30.0)
+                check("parked on it", false, world, quad)
+                val again = if (saved) world.vessel(platform.id)!! else platform
+                check("a platform founded in the sky", false, world, again)
+            }
+            World.default(catalog).let { world ->
+                val platform = world.spawnOnSurface(StockCraft.seaPlatform(catalog), World.launchSiteFor(StockCraft.seaPlatform(catalog), catalog))
+                Aloft.run(world, 60.0)
+                assertTrue(world.anchor(platform))
+                check("a platform founded on the sea", true, world, platform)
+            }
+            World.default(catalog).let { world ->
+                val cape = World.launchSites.first { it.id == "cape" }
+                val base = world.spawnOnSurface(StockCraft.baseCore(catalog), cape)
+                val lander = world.spawnOnSurface(StockCraft.lander(catalog), cape, pad = 2)
+                Aloft.run(world, 30.0)
+                assertTrue(world.anchor(base))
+                assertTrue(lander.dormant)
+                check("a craft asleep on the ground", true, world, lander)
+                check("a base on the ground", true, world, base)
+            }
+        }
+    }
+
     @Test
     fun `an empty pod can't be flown once its pilot is out, and a probe core can`() {
         val world = World.default(catalog)

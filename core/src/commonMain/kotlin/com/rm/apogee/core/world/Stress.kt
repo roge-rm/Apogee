@@ -1,9 +1,11 @@
 package com.rm.apogee.core.world
 
 import com.rm.apogee.core.craft.CraftDesign
+import com.rm.apogee.core.craft.MassProperties
 import com.rm.apogee.core.craft.Vessel
 import com.rm.apogee.core.part.AeroSurface
 import com.rm.apogee.core.part.Parachute
+import com.rm.apogee.core.part.Rcs
 import kotlin.math.sqrt
 
 /**
@@ -15,7 +17,8 @@ import kotlin.math.sqrt
  * pushes the parts on it ([com.rm.apogee.core.craft.Vessel.groundShake]). Load is force plus bending moment over the
  * joint's width, against its strength. Past [FATIGUE_START] the joint wears, faster and faster,
  * and past [SNAP] it lets go at once. A wing or fin is judged by its own [AeroSurface.loadLimit] in
- * the drag pass and only reported here. A chute tears by its own rule.
+ * the drag pass and only reported here. A chute tears by its own rule, and a thruster block's own
+ * joint isn't judged.
  *
  * It reuses scratch space, like [Forces], since it runs for every craft every tick.
  */
@@ -31,8 +34,12 @@ class Stress {
     private var forces = DoubleArray(0)
     private var moments = DoubleArray(0)
     private var positions = DoubleArray(0)
-    private var orderFor: CraftDesign? = null
-    private var order = IntArray(0)
+
+    /**
+     * A design's parts in an order that puts every part before its parent, and each part's inertia
+     * about its own axes per kilogram. Kept on the craft, as [Vessel.jointOrder].
+     */
+    class Order internal constructor(val design: CraftDesign, internal val parts: IntArray, internal val ownInertia: DoubleArray)
 
     fun update(vessel: Vessel, dt: Double) {
         snappedCount = 0
@@ -68,6 +75,11 @@ class Stress {
         // with nothing to balance it.
         val alpha = body.angularAcceleration(scratchTorque.setTo(body.torque).subInPlace(vessel.waterTorque), scratchAlpha)
 
+        body.orientation.inverseRotate(alpha, scratchAlphaLocal)
+        val shape = orderOf(vessel)
+        val order = shape.parts
+        val ownInertia = shape.ownInertia
+
         // Each part's own share: what pushes it, minus what it takes to keep up.
         val offset = scratch
         for (i in 0 until n) {
@@ -88,11 +100,16 @@ class Stress {
             if (shake != null) {
                 forces[i * 3] += shake[i * 3]; forces[i * 3 + 1] += shake[i * 3 + 1]; forces[i * 3 + 2] += shake[i * 3 + 2]
             }
-            moments[i * 3] = 0.0; moments[i * 3 + 1] = 0.0; moments[i * 3 + 2] = 0.0
+            // What it takes to spin the part up about its own middle.
+            val placed = parts[i].rotation
+            placed.inverseRotate(scratchAlphaLocal, scratchTorque)
+            scratchTorque.setTo(m * ownInertia[i * 3] * scratchTorque.x, m * ownInertia[i * 3 + 1] * scratchTorque.y, m * ownInertia[i * 3 + 2] * scratchTorque.z)
+            placed.rotate(scratchTorque, scratchTorque)
+            body.orientation.rotate(scratchTorque, scratchTorque)
+            moments[i * 3] = -scratchTorque.x; moments[i * 3 + 1] = -scratchTorque.y; moments[i * 3 + 2] = -scratchTorque.z
         }
 
         // Leaves first, so each part hands what it carries on to its parent.
-        val order = orderOf(vessel.design)
         for (k in 0 until n) {
             val i = order[k]
             val q = parts[i].parentIndex
@@ -108,7 +125,8 @@ class Stress {
 
             val child = vessel.defs[i]
             val parent = vessel.defs[q]
-            val judged = child.module<AeroSurface>() == null && child.module<Parachute>() == null
+            // A thruster block's mount is made for its push. It goes on to what the block is bolted to.
+            val judged = child.module<AeroSurface>() == null && child.module<Parachute>() == null && child.module<Rcs>() == null
             if (judged) {
                 // The weaker side gives, unless one side holds its joints by itself.
                 val holder = if (child.holdsJoints) child else if (parent.holdsJoints) parent else null
@@ -155,6 +173,7 @@ class Stress {
 
     private val scratch = com.rm.apogee.core.math.Vec3()
     private val scratchAlpha = com.rm.apogee.core.math.Vec3()
+    private val scratchAlphaLocal = com.rm.apogee.core.math.Vec3()
     private val scratchTorque = com.rm.apogee.core.math.Vec3()
 
     private fun ensure(n: Int) {
@@ -165,9 +184,10 @@ class Stress {
         positions = DoubleArray(n * 3)
     }
 
-    /** The parts in an order that puts every part before its parent. */
-    private fun orderOf(design: CraftDesign): IntArray {
-        if (orderFor === design) return order
+    /** [vessel]'s [Order], worked out again only when its design changes. */
+    private fun orderOf(vessel: Vessel): Order {
+        val design = vessel.design
+        vessel.jointOrder?.let { if (it.design === design) return it }
         val parts = design.parts
         val n = parts.size
         val children = Array(n) { ArrayList<Int>(2) }
@@ -186,9 +206,12 @@ class Stress {
             out[--k] = p
             queue.addAll(children[p])
         }
-        order = out
-        orderFor = design
-        return out
+        val own = DoubleArray(n * 3)
+        for (i in 0 until n) {
+            val tensor = MassProperties.partInertia(vessel.defs[i], 1.0)
+            own[i * 3] = tensor.m[0]; own[i * 3 + 1] = tensor.m[4]; own[i * 3 + 2] = tensor.m[8]
+        }
+        return Order(design, out, own).also { vessel.jointOrder = it }
     }
 
     companion object {

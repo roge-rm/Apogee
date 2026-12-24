@@ -85,7 +85,11 @@ fun PromptSlot(
                     Prompt(Icons.AutoMirrored.Filled.List, "TUTORIALS", ApogeeColors.Accent, actions.onTutorials)
                 }
             } else {
-                TutorialStepLine(line, hint = line.point?.let(controlHint))
+                val pad = hud.padActive
+                TutorialStepLine(
+                    if (pad && line.padText != null) line.copy(text = line.padText) else line,
+                    hint = (if (pad) line.padPoint ?: line.point else line.point)?.let(controlHint),
+                )
             }
         }
         hud.banner?.let { banner ->
@@ -106,7 +110,8 @@ fun PromptSlot(
         }
         BurnPanel(
             hud.burn, hud.landing, hud.mapMode, hud.autopilotNote, burnActions,
-            window = hud.window, align = Alignment.CenterHorizontally, plannable = hud.mapPlannable, selection = hud.mapSelection,
+            window = hud.window, align = Alignment.CenterHorizontally, plannable = hud.mapPlannable, selection = hud.mapSelection, tool = hud.mapTool,
+            burnButton = hud.mapBurnButton.takeIf { hud.padActive }, pickButton = hud.mapPickButton.takeIf { hud.padActive },
             // Ore, water or currents on the map. Taps cycle through them and off.
             under = { if (hud.surveyedHere || hud.currentsHere) SurveyToggle(hud) },
         )

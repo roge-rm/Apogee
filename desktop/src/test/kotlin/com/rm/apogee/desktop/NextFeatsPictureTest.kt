@@ -20,6 +20,7 @@ import com.rm.apogee.core.career.CareerState
 import com.rm.apogee.core.career.Feat
 import com.rm.apogee.core.career.TechTree
 import com.rm.apogee.game.HudState
+import com.rm.apogee.ui.screens.AppScreen
 import com.rm.apogee.ui.screens.FlightScreen
 import com.rm.apogee.ui.screens.PlayScreen
 import com.rm.apogee.ui.screens.ProgramScreen
@@ -88,6 +89,64 @@ class NextFeatsPictureTest {
             File(out, "career-next-$name-$shape.png").writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
             scene.close()
         }
+    }
+
+    /** Hop, Staging and Space done, with nothing unlocked. */
+    private val first = CareerState("me", insight = 32, feats = listOf(Feat.HOP, Feat.STAGING, Feat.SPACE).associate { it.id to 0 })
+
+    /** The one unlock in the list, on the program and Play screens and opened, to the debug folder. */
+    @Test fun unlockPictures() {
+        val out = File("/srv/downloads/temp/debug/apogee").apply { mkdirs() }
+        for ((shape, width) in listOf("phone" to 2400, "square" to 1240)) {
+            for ((name, content) in mapOf<String, @Composable () -> Unit>(
+                "program" to { ProgramScreen(first, emptyList(), "me", { null }, onClose = {}) },
+                "play" to { PlayScreen({}, career = true, program = first, worldName = "Career 1") },
+                "open" to { ProgramScreen(first, emptyList(), "me", { null }, onClose = {}, startAt = "balloons") },
+            )) {
+                val scene = scene(width, 1080, 2.625f, content)
+                for (k in 0..15) scene.render(k * 100_000_000L)
+                File(out, "career-unlock-$name-$shape.png").writeBytes(scene.render(1_600_000_000L).encodeToData(EncodedImageFormat.PNG)!!.bytes)
+                scene.close()
+            }
+        }
+    }
+
+    @Test fun aControllerOpensTheUnlockAndBuysIt() {
+        var bought: String? = null
+        val scene = scene(1240, 1080, 2.625f) {
+            // On another tab, which the unlock leaves for the tree.
+            ProgramScreen(first, emptyList(), "me", { bought = it; null }, onClose = {}, startTab = 1)
+        }
+        var now = 0L
+        fun press(key: Key) {
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyDown))
+            scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp))
+            repeat(8) { now += 100_000_000L; scene.render(now) }
+        }
+        scene.render(now)
+        // Past Back to the unlock, the first line that can be pressed, and there on its button.
+        press(Key.Tab); press(Key.Tab); press(Key.Enter)
+        assertEquals(null, bought)
+        press(Key.Enter)
+        assertEquals("balloons", bought)
+        scene.close()
+    }
+
+    @Test fun thePlayScreenOpensTheProgramAtTheUnlock() {
+        var opened: String? = null
+        var went: AppScreen? = null
+        val scene = scene(1240, 1080, 2.625f) { PlayScreen({ went = it }, career = true, program = first, onUnlock = { opened = it }) }
+        var now = 0L
+        scene.render(now)
+        repeat(6) {
+            if (opened != null || went != null) return@repeat
+            scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyDown)); scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyUp))
+            repeat(5) { now += 100_000_000L; scene.render(now) }
+            // The card is first, then the line in it.
+            if (it >= 3) { scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyDown)); scene.sendKeyEvent(KeyEvent(Key.Enter, KeyEventType.KeyUp)) }
+        }
+        assertEquals("balloons", opened)
+        scene.close()
     }
 
     @Test fun aControllerPinsAndUnpins() {

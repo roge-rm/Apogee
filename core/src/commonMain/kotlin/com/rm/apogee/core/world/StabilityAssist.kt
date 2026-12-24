@@ -57,8 +57,9 @@ class StabilityAssist(
     /**
      * @param direction when holding a navball marker, where the nose should point, inertial. Null
      *     to hold the attitude at release.
+     * @param onEngines while it's landing itself on its engines, which the air barely turns when slow.
      */
-    fun update(vessel: Vessel, dt: Double, direction: Vec3? = null) {
+    fun update(vessel: Vessel, dt: Double, direction: Vec3? = null, onEngines: Boolean = false) {
         val control = vessel.control
         val body = vessel.body
         // Afloat, it keeps the deck level while you steer and holds the heading once you let go.
@@ -66,7 +67,7 @@ class StabilityAssist(
         val afloat = control.sasEnabled && vessel.buoyed && !vessel.submerged && !vessel.touchingGround && direction == null
         control.assistLevelling = afloat
         control.assistGuarding = false
-        if (control.sasEnabled) scaleGains(vessel, dt, vessel.buoyed || inAir(vessel) || hangs(vessel))
+        if (control.sasEnabled) scaleGains(vessel, dt, vessel.buoyed || inAir(vessel, onEngines) || hangs(vessel))
         if (afloat && control.stickOverrides) {
             vessel.assistHeld.setTo(body.orientation)
             levelled(vessel)
@@ -105,6 +106,12 @@ class StabilityAssist(
         // the craft can't overcome. On a slow axis only near the held attitude, or a long turn
         // winds it up.
         val integral = vessel.assistIntegral
+        integral.x = kept(integral.x, errorBody.x, spin.x)
+        integral.y = kept(integral.y, errorBody.y, spin.y)
+        integral.z = kept(integral.z, errorBody.z, spin.z)
+        // On a marker its roll is never off, so nothing would take out what's left of the
+        // integral there and it would keep rolling. Wings and rotors need theirs for trim.
+        if (direction != null && spin.y >= 0.0) integral.y = 0.0
         integral.x += windUp(errorBody.x, spin.x) * dt
         integral.y += windUp(errorBody.y, spin.y) * dt
         integral.z += windUp(errorBody.z, spin.z) * dt
@@ -199,10 +206,24 @@ class StabilityAssist(
         return if (perTick > RATE_SHARE) RATE_SHARE / perTick else 1.0
     }
 
-    /** How fast the integral grows on an axis [error] off that turns at [spin] rad/s². */
+    /**
+     * What [integral] carries on as, on an axis [error] off that turns at [spin] rad/s². On a slow
+     * axis, away from the held attitude and pushing the wrong way, it's dropped: it doesn't grow
+     * there, so it could cancel the turn asked for and leave the craft stopped short.
+     */
+    private fun kept(integral: Double, error: Double, spin: Double): Double =
+        if (spin >= 0.0 && spin < SLOW_SPIN && kotlin.math.abs(error) > INTEGRAL_ZONE && integral * error < 0.0) 0.0 else integral
+
+    /**
+     * How fast the integral grows on an axis [error] off that turns at [spin] rad/s². On a slow axis
+     * no faster than a share of [spin], or it outgrows the turn asked for and swings the craft past.
+     */
     private fun windUp(error: Double, spin: Double): Double {
-        if (spin >= 0.0 && spin < SLOW_SPIN && kotlin.math.abs(error) > INTEGRAL_ZONE) return 0.0
-        return error * integralGain / derivativeGain
+        val grow = error * integralGain / derivativeGain
+        if (spin < 0.0 || spin >= SLOW_SPIN) return grow
+        if (kotlin.math.abs(error) > INTEGRAL_ZONE) return 0.0
+        val most = spin * INTEGRAL_SHARE
+        return grow.coerceIn(-most, most)
     }
 
     /**
@@ -259,8 +280,9 @@ class StabilityAssist(
         return g * STANDARD_GRAVITY / airspeed
     }
 
-    /** Whether the air turns [vessel] more than its controls can be counted on to. */
-    private fun inAir(vessel: Vessel): Boolean = vessel.airDensity > THIN_AIR || vessel.dynamicPressure > THICK_AIR
+    /** Whether the air turns [vessel] more than its controls can be counted on to. Landing itself slowly [onEngines], it doesn't. */
+    private fun inAir(vessel: Vessel, onEngines: Boolean): Boolean =
+        vessel.dynamicPressure > THICK_AIR || vessel.airDensity > THIN_AIR && !(onEngines && vessel.dynamicPressure < STILL_AIR)
 
     /** Whether [vessel] flies on a main rotor with cyclic, a helicopter. */
     private fun hangs(vessel: Vessel): Boolean =
@@ -302,6 +324,9 @@ class StabilityAssist(
         /** On a slow axis, how near the held attitude, rad, the integral grows: about 3 degrees. */
         const val INTEGRAL_ZONE = 0.05
 
+        /** On a slow axis, the most the integral grows, as a share of its turn at full command. */
+        const val INTEGRAL_SHARE = 0.125
+
         /**
          * Below this turn at full command, rad/s², an axis counts as slow. Above it the plain gains
          * damp the hold well enough; below, they swing more and more.
@@ -313,6 +338,9 @@ class StabilityAssist(
 
         /** The same for the air's density, kg/m³: about 33 km up on Terra. */
         const val THIN_AIR = 0.01
+
+        /** Under this dynamic pressure, Pa, the air barely turns a craft landing itself on its engines. */
+        const val STILL_AIR = 100.0
 
         /** The most a slow axis's rate gain is raised by. */
         const val MOST_BOOST = 100.0

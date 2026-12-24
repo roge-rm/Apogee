@@ -16,6 +16,47 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodecTest {
+    private val tour = com.rm.apogee.core.career.GrandTour(
+        listOf("luna", "rubra", "celer"), 9.1e6, 1.2e7, "Ada Mercer", "Lander", StockCraft.lander(StockParts.catalog),
+    )
+
+    /** A career and its message as 0.11.0 has them. */
+    @kotlinx.serialization.Serializable
+    private data class OldCareerState(
+        val owner: String, val insight: Int = 0, val nodes: List<String> = emptyList(),
+        val feats: Map<String, Int> = emptyMap(), val visits: List<String> = emptyList(),
+    )
+
+    @kotlinx.serialization.Serializable
+    private data class OldCareer(val state: OldCareerState, val firsts: List<com.rm.apogee.core.career.WorldFirst> = emptyList())
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test
+    fun `an older client reads a career with a Grand Tour in it, and a newer one a career without`() {
+        val format = kotlinx.serialization.protobuf.ProtoBuf { encodeDefaults = false }
+        val first = com.rm.apogee.core.career.WorldFirst("luna", "land", "install-1", "Pilot", 1234.5)
+        val state = com.rm.apogee.core.career.CareerState("install-1", 42, listOf("tanks"), mapOf("grand-tour" to 0), listOf("luna:land"), tour)
+        val sent = format.encodeToByteArray(ServerMessage.Career.serializer(), ServerMessage.Career(state, listOf(first)))
+        val old = OldCareer(OldCareerState("install-1", 42, listOf("tanks"), mapOf("grand-tour" to 0), listOf("luna:land")), listOf(first))
+        assertEquals(old, format.decodeFromByteArray(OldCareer.serializer(), sent))
+        val back = format.decodeFromByteArray(ServerMessage.Career.serializer(), format.encodeToByteArray(OldCareer.serializer(), old))
+        assertEquals(ServerMessage.Career(state.copy(grandTour = null), listOf(first)), back)
+    }
+
+    /** The first of a craft's systems, as an older client has them. */
+    @kotlinx.serialization.Serializable
+    private data class OldSystems(val vessel: Long, val charge: Float, val capacity: Float)
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @Test
+    fun `an older client reads a craft's systems with a landing spot in them, and a newer one those without`() {
+        val format = kotlinx.serialization.protobuf.ProtoBuf { encodeDefaults = false }
+        fun sent(systems: ServerMessage.CraftSystems) = format.encodeToByteArray(ServerMessage.CraftSystems.serializer(), systems)
+        val plain = ServerMessage.CraftSystems(7, charge = 12.5f, capacity = 30f, net = 0f, powered = true, signal = com.rm.apogee.core.world.Signal.DIRECT, relays = listOf(9), controllable = true, needsSignal = false, deployed = false)
+        val landing = plain.copy(keepPoint = Vec3(1.0, 2.0, 3.0), landSpot = ServerMessage.CraftSystems.SPOT_HELD)
+        assertEquals(OldSystems(7, 12.5f, 30f), format.decodeFromByteArray(OldSystems.serializer(), sent(landing)))
+        assertEquals(0, format.decodeFromByteArray(ServerMessage.CraftSystems.serializer(), sent(plain)).landSpot)
+    }
 
     @Test
     fun `every client message round-trips`() {
@@ -82,6 +123,10 @@ class CodecTest {
                 com.rm.apogee.core.career.CareerState("install-1", insight = 42, nodes = listOf("tanks"), feats = mapOf("hop" to 0, "staging" to 2), visits = listOf("luna:orbit")),
                 listOf(com.rm.apogee.core.career.WorldFirst("luna", "land", "install-1", "Pilot", 1234.5)),
             ),
+            ServerMessage.Career(
+                com.rm.apogee.core.career.CareerState("install-1", feats = mapOf("grand-tour" to 0), grandTour = tour),
+                emptyList(),
+            ),
             ServerMessage.Feat("Staging", "Gold", 35),
             ServerMessage.CareerRefused("Not unlocked yet: Vesper Vacuum Engine"),
             ServerMessage.Rejected("part catalogue mismatch"),
@@ -109,6 +154,7 @@ class CodecTest {
                 cruiseHeight = 1_500f, cruiseHeading = 12.5f, mayCruise = false, groups = listOf(0, 1, -1, 0),
                 hasWinch = true, canHook = "ground", hooked = true, reel = 1, taut = true,
                 hasKeeper = true, keeping = true, keepPoint = Vec3(1.0, 2.0, 3.0), ballonet = 0.4f, lift = 1.02f,
+                landSpot = ServerMessage.CraftSystems.SPOT_HELD,
             ),
             ServerMessage.SnapshotMessage(
                 Snapshot(

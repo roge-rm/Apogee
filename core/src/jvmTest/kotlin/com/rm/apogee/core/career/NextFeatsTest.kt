@@ -1,7 +1,9 @@
 package com.rm.apogee.core.career
 
 import com.rm.apogee.core.part.StockParts
+import com.rm.apogee.core.weather.WeatherIntensity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,6 +68,42 @@ class NextFeatsTest {
     }
 
     @Test
+    fun `an unlock is offered once the first rockets are done, and only while it's affordable`() {
+        val rockets = career(feats = bronze(Feat.HOP, Feat.STAGING, Feat.SPACE))
+        assertNull("nothing affordable", NextFeats.unlock(rockets.copy(insight = 9)))
+        assertNull("three feats in reach already", NextFeats.unlock(career().copy(insight = 500)))
+        // Balloons, planes, rovers and boats open one each. The easiest goes first.
+        val next = NextFeats.unlock(rockets.copy(insight = 15))!!
+        assertEquals("balloons", next.node.id)
+        assertFalse(next.more)
+        assertEquals(Feat.UP_AND_AWAY, next.feat)
+        // Having that one, the next.
+        val afloat = rockets.copy(insight = 15, nodes = listOf("balloons"), feats = rockets.feats + (Feat.UP_AND_AWAY.id to 0) + (Feat.LONG_FLOAT.id to 0))
+        assertEquals("flight", NextFeats.unlock(afloat)!!.node.id)
+    }
+
+    @Test
+    fun `the unlock opening the most feats wins, and one is always ready to buy`() {
+        val state = career(
+            listOf("tanks", "vacuum", "landing", "reentry"),
+            bronze(Feat.HOP, Feat.STAGING, Feat.SPACE, Feat.ORBIT, Feat.HOME_AGAIN, Feat.AEROBRAKE),
+        ).copy(insight = 60)
+        val next = NextFeats.unlock(state)!!
+        assertEquals("pad-2 opens two, balloons one", "pad-2", next.node.id)
+        assertNull(state.blocker(tree, next.node))
+    }
+
+    @Test
+    fun `with nothing opening a feat by itself it's the first step to one`() {
+        // Ten insight and only the orbit left near: tanks, then an engine or a pad.
+        val done = bronze(Feat.HOP, Feat.STAGING, Feat.SPACE, Feat.UP_AND_AWAY, Feat.LONG_FLOAT)
+        val next = NextFeats.unlock(career(listOf("balloons"), done).copy(insight = 10))!!
+        assertEquals("tanks", next.node.id)
+        assertTrue("one of several", next.more)
+        assertEquals(Feat.ORBIT, next.feat)
+    }
+
+    @Test
     fun `with one feat left the medals fill in, silver before gold`() {
         val all = tree.nodes.map { it.id }
         val done = Feat.entries.filter { it != Feat.CLOUD_CITY }.associateWith { Grade.GOLD } +
@@ -76,6 +114,22 @@ class NextFeatsTest {
         )
         val more = done + (Feat.UNDER_SAIL to Grade.BRONZE)
         assertEquals("the silvers first", listOf(Feat.CLOUD_CITY, Feat.UNDER_SAIL, Feat.DIVE), feats(career(all, more)))
+    }
+
+    @Test
+    fun `a feat the weather setting never brings isn't offered`() {
+        val done = Feat.entries.filter { it.weather == WeatherIntensity.CALM }.associateWith { Grade.GOLD }
+        val state = career(tree.nodes.map { it.id }, done)
+        fun offered(weather: WeatherIntensity) = NextFeats.pick(state, count = 10, weather = weather).map { it.feat }.toSet()
+        assertEquals(emptySet<Feat>(), offered(WeatherIntensity.CALM))
+        assertEquals(setOf(Feat.HAIL_RUN), offered(WeatherIntensity.NORMAL))
+        // Dust storms, hurricanes, tsunamis and quakes do come on Wild, but seldom.
+        assertEquals(setOf(Feat.HAIL_RUN), offered(WeatherIntensity.WILD))
+        assertEquals(setOf(Feat.HAIL_RUN, Feat.DUST_DRIVE, Feat.STAND_FAST, Feat.RIDE_THE_WAVE, Feat.STORM_LANDING), offered(WeatherIntensity.EXTREME))
+        // Nor its next medal.
+        val bronze = state.copy(feats = Feat.entries.associate { it.id to 2 } + (Feat.STAND_FAST.id to 0))
+        assertEquals(emptyList<NextFeat>(), NextFeats.pick(bronze, weather = WeatherIntensity.NORMAL))
+        assertEquals(listOf(NextFeat(Feat.STAND_FAST, Grade.SILVER)), NextFeats.pick(bronze))
     }
 
     @Test

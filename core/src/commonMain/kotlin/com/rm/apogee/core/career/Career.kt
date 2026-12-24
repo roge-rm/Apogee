@@ -2,6 +2,7 @@ package com.rm.apogee.core.career
 
 import com.rm.apogee.core.craft.CraftDesign
 import com.rm.apogee.core.part.PartCatalog
+import com.rm.apogee.core.weather.WeatherIntensity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import com.rm.apogee.core.fixed
@@ -22,7 +23,7 @@ enum class Branch(val title: String) {
 /** How well a feat was done. */
 enum class Grade(val title: String) { BRONZE("Bronze"), SILVER("Silver"), GOLD("Gold") }
 
-/** What a graded feat is measured by, and which way is better. */
+/** What a graded feat is measured by, and which way is better. A count of things has no label. */
 enum class Metric(val label: String, val unit: String, val lowerIsBetter: Boolean) {
     LAUNCH_MASS("launch mass", "t", true),
     DISTANCE("distance", "km", false),
@@ -30,11 +31,15 @@ enum class Metric(val label: String, val unit: String, val lowerIsBetter: Boolea
     DEPTH("depth", "m", false),
     MISS("miss", "m", true),
     SHARE("share", "%", false),
+    WORLDS("", "worlds", false),
+    WIND("wind", "m/s", false),
+    WAVE("wave", "m", false),
+    SHAKING("shaking", "% g", false),
 }
 
 /**
  * Something a craft pulls off, however you choose to do it. [silver] and [gold] are thresholds for
- * the [metric], in its unit.
+ * the [metric], in its unit. [weather] is the calmest setting that ever brings what it needs.
  */
 enum class Feat(
     val id: String,
@@ -45,6 +50,7 @@ enum class Feat(
     val metric: Metric? = null,
     val silver: Double = 0.0,
     val gold: Double = 0.0,
+    val weather: WeatherIntensity = WeatherIntensity.CALM,
 ) {
     HOP("hop", "Hop", Branch.ROCKETRY, "Climb above a kilometre and bring the crew home."),
     STAGING("staging", "Staging", Branch.ROCKETRY, "Drop a spent stage in flight and bring the crew home. Higher is better.", Metric.HEIGHT, 45.0, 65.0),
@@ -61,22 +67,22 @@ enum class Feat(
     GLIDE_HOME("glide-home", "Glide Home", Branch.TECHNIQUES, "Come back from space and land on a runway."),
     REFUEL_OFF_WORLD("refuel-off-world", "Live off the Land", Branch.TECHNIQUES, "Refuel on another world and take off again."),
     FIRST_FLIGHT("first-flight", "First Flight", Branch.AVIATION, "Take off from a runway and land on one."),
-    LONG_HAUL("long-haul", "Long Haul", Branch.AVIATION, "Fly 100 km and land.", Metric.DISTANCE, 250.0, 500.0),
+    LONG_HAUL("long-haul", "Long Haul", Branch.AVIATION, "Fly 40 km and land. Gold needs a runway to land on.", Metric.DISTANCE, 70.0, 100.0),
     SUPERSONIC("supersonic", "Supersonic", Branch.AVIATION, "Fly faster than sound below 15 km. No jet will do it on its own."),
     HIGH_FLYER("high-flyer", "High Flyer", Branch.AVIATION, "Climb above 5 km on air-breathing engines alone."),
-    ROAD_TRIP("road-trip", "Road Trip", Branch.GROUND, "Drive 10 km on Terra.", Metric.DISTANCE, 20.0, 40.0),
-    ROVER_OFF_WORLD("rover-off-world", "Off-World Rover", Branch.GROUND, "Drive 2 km on another world.", Metric.DISTANCE, 5.0, 10.0),
-    SEAWORTHY("seaworthy", "Seaworthy", Branch.SEA, "Sail 5 km and bring her back into harbour."),
+    ROAD_TRIP("road-trip", "Road Trip", Branch.GROUND, "Drive 3 km on Terra. Gold counts only what you drive faster than 12 m/s.", Metric.DISTANCE, 6.0, 9.0),
+    ROVER_OFF_WORLD("rover-off-world", "Off-World Rover", Branch.GROUND, "Drive a kilometre on another world.", Metric.DISTANCE, 2.5, 4.0),
+    SEAWORTHY("seaworthy", "Seaworthy", Branch.SEA, "Sail 1.5 km and bring her back into harbour."),
     ALIEN_SEA("alien-sea", "Alien Sea", Branch.SEA, "Sail on another world's sea."),
-    UNDER_SAIL("under-sail", "Under Sail", Branch.SEA, "Sail a kilometre on the wind alone, with no engine running.", Metric.DISTANCE, 3.0, 8.0),
-    BLUE_WATER("blue-water", "Blue Water", Branch.SEA, "Take a boat fifty kilometres over the sea in one voyage."),
-    TALL_SHIP("tall-ship", "Tall Ship", Branch.SEA, "Sail five kilometres on the wind alone in a ship of twenty tonnes or more."),
+    UNDER_SAIL("under-sail", "Under Sail", Branch.SEA, "Sail half a kilometre on the wind alone, with no engine running.", Metric.DISTANCE, 1.0, 2.0),
+    BLUE_WATER("blue-water", "Blue Water", Branch.SEA, "Take a boat two kilometres over sea deeper than 200 m in one voyage."),
+    TALL_SHIP("tall-ship", "Tall Ship", Branch.SEA, "Sail a kilometre on the wind alone in a ship of twenty tonnes or more."),
     UNDER_TOW("under-tow", "Under Tow", Branch.SEA, "Tow a craft of fifty tonnes or more a kilometre over the sea."),
     DECK_LANDING("deck-landing", "Deck Landing", Branch.AVIATION, "Fly a plane and land it on the deck of a ship or a platform out at sea."),
     HOVER("hover", "Hover", Branch.AVIATION, "Hold a rotorcraft still over one spot for half a minute, twenty metres up or more, by hand.", Metric.MISS, 5.0, 2.0),
     ALIEN_SKIES("alien-skies", "Alien Skies", Branch.AVIATION, "Fly a rotorcraft, a balloon or an airship in another world's air."),
     UP_AND_AWAY("up-and-away", "Up and Away", Branch.SKIES, "Rise a kilometre on gas alone, with nothing running.", Metric.HEIGHT, 3.0, 8.0),
-    LONG_FLOAT("long-float", "Long Float", Branch.SKIES, "Travel twenty kilometres floating on gas.", Metric.DISTANCE, 50.0, 100.0),
+    LONG_FLOAT("long-float", "Long Float", Branch.SKIES, "Travel four kilometres floating on gas. Gold needs you to set down after.", Metric.DISTANCE, 8.0, 12.0),
     CLOUD_CITY("cloud-city", "Cloud City", Branch.SKIES, "Found a base floating in another world's sky."),
     SEA_STEAD("sea-stead", "Sea Stead", Branch.SEA, "Found a base afloat on the sea."),
     SEA_FLOOR_BASE("sea-floor-base", "Sea Floor Base", Branch.DEEP, "Found a base on the sea floor."),
@@ -90,9 +96,18 @@ enum class Feat(
     OUTPOST("outpost", "Outpost", Branch.SYSTEMS, "Found a base on another world."),
     MOONWALK("moonwalk", "Moonwalk", Branch.CREW, "Walk on another world."),
     RESCUE("rescue", "Rescue", Branch.CREW, "Climb aboard a craft from a spacewalk."),
+    GRAND_TOUR("grand-tour", "Grand Tour", Branch.CREW, "Take someone from Terra to land on three other worlds and home again, with no stop back on Terra.", Metric.WORLDS, 5.0, 7.0),
+    HAIL_RUN("hail-run", "Hail Run", Branch.AVIATION, "Fly a crewed aircraft through ten seconds of hail and land the crew safely.", weather = WeatherIntensity.NORMAL),
+    STORM_LANDING("storm-landing", "Storm Landing", Branch.AVIATION, "Land a crewed aircraft inside a hurricane, in wind over 10 m/s.", Metric.WIND, 15.0, 20.0, WeatherIntensity.WILD),
+    DUST_DRIVE("dust-drive", "Dust Drive", Branch.GROUND, "Drive a crewed rover a kilometre through a dust storm and stop safely.", weather = WeatherIntensity.WILD),
+    RIDE_THE_WAVE("ride-the-wave", "Ride the Wave", Branch.SEA, "Keep a crewed boat upright as a tsunami over a metre high passes under it.", Metric.WAVE, 1.5, 2.0, WeatherIntensity.WILD),
+    STAND_FAST("stand-fast", "Stand Fast", Branch.ROCKETRY, "Keep a crewed rocket standing through a quake, with nothing broken.", Metric.SHAKING, 10.0, 20.0, WeatherIntensity.WILD),
     ;
 
     val graded: Boolean get() = metric != null
+
+    /** The calmest setting that brings what it needs often enough to go looking for. Rare events are a tenth as many on Wild. */
+    val oftenFrom: WeatherIntensity get() = if (weather.rare > 0.0) WeatherIntensity.EXTREME else weather
 
     /** The grade that [value] earns, in the metric's unit. */
     fun gradeFor(value: Double): Grade {
@@ -120,10 +135,19 @@ enum class Feat(
 /** What each grade of a feat is worth in total. Doing better later pays the difference. */
 object Insight {
     const val UNGRADED = 20
-    fun worth(feat: Feat, grade: Grade): Int = if (!feat.graded) UNGRADED else when (grade) {
-        Grade.BRONZE -> 10
-        Grade.SILVER -> 20
-        Grade.GOLD -> 35
+    fun worth(feat: Feat, grade: Grade): Int = when {
+        !feat.graded -> UNGRADED
+        // The longest trip there is, so it starts where the others' gold ends.
+        feat == Feat.GRAND_TOUR -> when (grade) {
+            Grade.BRONZE -> 35
+            Grade.SILVER -> 50
+            Grade.GOLD -> 70
+        }
+        else -> when (grade) {
+            Grade.BRONZE -> 10
+            Grade.SILVER -> 20
+            Grade.GOLD -> 35
+        }
     }
 }
 
@@ -221,6 +245,8 @@ data class CareerState(
     val feats: Map<String, Int> = emptyMap(),
     /** Where they've been, as "body:visit". */
     val visits: List<String> = emptyList(),
+    /** Their best Grand Tour, for its page. Null for none, and older clients drop it. */
+    val grandTour: GrandTour? = null,
 ) {
     fun has(node: String) = node in nodes
     fun grade(feat: Feat): Grade? = feats[feat.id]?.let { Grade.entries[it] }

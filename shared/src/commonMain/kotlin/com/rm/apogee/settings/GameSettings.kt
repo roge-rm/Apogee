@@ -73,6 +73,9 @@ class GameSettings(private val prefs: Preferences) {
     /** The feat pinned in each career, here or joined. See [com.rm.apogee.core.career.CareerPins]. */
     var careerPins: String by stringPref(KEY_CAREER_PINS, "")
 
+    /** The Grand Tour medal already shown in each. See [com.rm.apogee.core.career.ToursShown]. */
+    var toursShown: String by stringPref(KEY_TOURS_SHOWN, "")
+
     /** Lets the flight controls fade back when nothing has touched them for a few seconds. */
     var fadeWhenIdle: Boolean by booleanPref(KEY_FADE_IDLE, true)
 
@@ -293,6 +296,7 @@ class GameSettings(private val prefs: Preferences) {
         const val KEY_FULL_SCREEN = "full_screen"
         const val KEY_CAREER_WORLD = "career_world"
         const val KEY_CAREER_PINS = "career_pins"
+        const val KEY_TOURS_SHOWN = "tours_shown"
         const val KEY_HOST_WARP = "host_warp"
         const val KEY_WEATHER = "weather_intensity"
         const val KEY_CLOUDS = "cloud_cover"

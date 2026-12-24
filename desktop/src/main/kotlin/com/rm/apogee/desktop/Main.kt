@@ -293,6 +293,8 @@ internal fun keyCode(key: Key): String? = when (key) {
     Key.DirectionLeft -> "ArrowLeft"
     Key.DirectionRight -> "ArrowRight"
     Key.Spacebar -> "Space"
+    Key.Enter -> "Enter"
+    Key.NumPadEnter -> "NumpadEnter"
     Key.Period -> "Period"
     Key.Comma -> "Comma"
     Key.One -> "Digit1"

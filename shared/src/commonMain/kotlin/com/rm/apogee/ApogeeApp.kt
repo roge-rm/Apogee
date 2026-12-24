@@ -83,6 +83,8 @@ class ApogeeApp(private val host: AppHost) {
     private var careerState by mutableStateOf<com.rm.apogee.core.career.CareerState?>(null)
     /** The feat pinned in the chosen career, for the same screens. */
     private var careerGoal by mutableStateOf<com.rm.apogee.core.career.Feat?>(null)
+    /** An unlock the program opens at, by id. */
+    private var programAt: String? = null
     private var worldFirsts by mutableStateOf(emptyList<com.rm.apogee.core.career.WorldFirst>())
     /** The player's logbook in the chosen world and the places they've found there, for the same screens. */
     private var logbook by mutableStateOf<com.rm.apogee.core.career.Logbook?>(null)
@@ -229,6 +231,7 @@ class ApogeeApp(private val host: AppHost) {
         hudState.touched()
         // A touch brings the touch stick back.
         hudState.padActive = false
+        hudState.mapTool.leave(mapToolTarget)
     }
 
     // --- a controller ----------------------------------------------------------
@@ -279,11 +282,85 @@ class ApogeeApp(private val host: AppHost) {
         override fun setThrottle(value: Float) = onThrottleChange(value)
         override fun act(action: com.rm.apogee.input.PadAction) = padAction(action)
         override fun stageHold(fraction: Float) { hudState.stageHold = fraction }
-        override fun used() { hudState.padActive = true }
+        override fun used() {
+            hudState.padActive = true
+            hudState.mapBurnButton = mapButton(com.rm.apogee.input.PadAction.MAP_BURN)
+            hudState.mapPickButton = mapButton(com.rm.apogee.input.PadAction.MAP_PICK)
+        }
+    }
+
+    private fun mapButton(action: com.rm.apogee.input.PadAction): String? =
+        padConfig.bindings.buttonFor(com.rm.apogee.input.PadLayer.MAP, action)?.label?.substringBefore(" (")
+
+    /** What the map's burn tool works. */
+    private val mapToolTarget = object : com.rm.apogee.game.MapToolTarget {
+        override val selection get() = session?.mapSelection ?: com.rm.apogee.game.MapSelection()
+        override val hasBurn get() = session?.hasBurn == true
+        override val canWarp get() = session?.burnReadout?.canWarp == true
+        override val canAuto get() = session?.burnReadout?.canAuto == true
+        override fun placeMarker() = session?.placeMapMarker() == true
+        override fun slideMarker(share: Double) { session?.slideMapMarker(share) }
+        override fun step(by: Int) { session?.stepMapSelection(by) }
+        override fun choose(key: String) { session?.selectMapObject(key) }
+        override fun act(action: com.rm.apogee.game.MapAction) = ask { it.actOnMapSelection(action) }
+        override fun dismiss() { session?.dismissMapSelection() }
+        override fun nudge(row: com.rm.apogee.game.BurnRow, metresPerSecond: Double) = ask {
+            when (row) {
+                com.rm.apogee.game.BurnRow.PRO -> it.nudgeBurn(metresPerSecond, 0.0, 0.0)
+                com.rm.apogee.game.BurnRow.NRM -> it.nudgeBurn(0.0, metresPerSecond, 0.0)
+                com.rm.apogee.game.BurnRow.RAD -> it.nudgeBurn(0.0, 0.0, metresPerSecond)
+                else -> Unit
+            }
+        }
+        override fun shift(seconds: Double) = ask { it.shiftBurn(seconds) }
+        override fun edited() = ask { it.burnEdited() }
+        override fun deleteBurn() = ask { it.deleteBurn() }
+        override fun warpToBurn() = ask { it.warpToBurn() }
+        override fun toggleAuto() = ask { it.setAutopilot(!it.localAutoBurn, it.localAutoLand) }
+        private fun ask(what: suspend (GameSession) -> Unit) { session?.let { s -> scope.launch { what(s) } } }
+    }
+
+    /** The controller's way into the map's burn tool. */
+    private val padPanel = object : com.rm.apogee.input.PadPanel {
+        override val open get() = hudState.mapMode && hudState.mapTool.isOpen
+        override fun press(key: com.rm.apogee.game.MapKey) = hudState.mapTool.press(key, mapToolTarget, keys = false)
+        override fun release(key: com.rm.apogee.game.MapKey) = hudState.mapTool.release(key)
+        override fun tick(dt: Double, x: Float, y: Float) { stickX = x; stickY = y }
+    }
+    private var stickX = 0f
+    private var stickY = 0f
+    private var mapToolAt = 0L
+
+    /** Runs the map's burn tool once a frame, with its card and panel kept up with it. */
+    private fun mapToolTick(now: Long) {
+        val tool = hudState.mapTool
+        val dt = ((now - mapToolAt) / 1e9).coerceIn(0.0, 0.1)
+        mapToolAt = now
+        val x = stickX; val y = stickY
+        stickX = 0f; stickY = 0f
+        if (!tool.isOpen) return
+        val current = session
+        // The crash card has the controller and Esc.
+        if (current == null || !hudState.mapMode || hudState.telemetry.destroyed != null) { tool.close(mapToolTarget); return }
+        if (padMode() != com.rm.apogee.input.PadMode.FLIGHT) { tool.letGo(); return }
+        tool.tick(dt, x, y, mapToolTarget)
+        hudState.mapSelection = current.mapSelection
+        hudState.burn = current.burnReadout
+    }
+
+    /** What a controller's button or a key opens on the map: the burn tool, or the card of what's in the middle. */
+    private fun openMapTool(pick: Boolean, keys: Boolean) {
+        val current = session?.takeIf { hudState.mapMode } ?: return
+        val tool = hudState.mapTool
+        if (pick) {
+            current.mapPickCentre(gestures.width, gestures.height)
+            tool.card(mapToolTarget, keys)
+        } else tool.toggle(mapToolTarget, keys)
+        if (tool.isOpen && keysDown.isNotEmpty()) leaveKeys()
     }
 
     /** What a controller button or a key does once, as it goes down. */
-    private fun padAction(action: com.rm.apogee.input.PadAction) {
+    private fun padAction(action: com.rm.apogee.input.PadAction, keys: Boolean = false) {
         val current = session ?: return
         val power = hudState.power
         when (action) {
@@ -319,7 +396,9 @@ class ApogeeApp(private val host: AppHost) {
             com.rm.apogee.input.PadAction.RIGHT -> if (power?.canRight == true) scope.launch { current.rightCraft() }
             com.rm.apogee.input.PadAction.MAP -> onToggleMap()
             com.rm.apogee.input.PadAction.MAP_FOCUS -> onMapFocus()
-            com.rm.apogee.input.PadAction.MAP_PICK -> session?.let { s -> s.mapPickCentre(gestures.width, gestures.height) }
+            com.rm.apogee.input.PadAction.MAP_PICK -> openMapTool(pick = true, keys)
+            com.rm.apogee.input.PadAction.MAP_BURN -> openMapTool(pick = false, keys)
+            com.rm.apogee.input.PadAction.NAV_FRAME -> scope.launch { current.cycleNavFrame() }
             com.rm.apogee.input.PadAction.CAMERA_MODE -> if (!hudState.mapMode) onCameraMode()
             com.rm.apogee.input.PadAction.WARP_FASTER, com.rm.apogee.input.PadAction.WARP_SLOWER, com.rm.apogee.input.PadAction.WARP_NORMAL -> {
                 val next = com.rm.apogee.input.FlightKeys.warpRate(
@@ -351,6 +430,7 @@ class ApogeeApp(private val host: AppHost) {
     private fun flightBack() {
         if (flightControllerOpen) { flightControllerOpen = false; return }
         if (flightSettingsOpen) { flightSettingsOpen = false; return }
+        if (!hudState.panelOpen && hudState.mapTool.isOpen) { hudState.mapTool.close(mapToolTarget); return }
         if (!hudState.closePanel()) hudState.exitMenuOpen = true
     }
 
@@ -429,7 +509,10 @@ class ApogeeApp(private val host: AppHost) {
             }
             com.rm.apogee.ui.theme.ApogeeColors.colourBlind = settings.colourBlind
             ApogeeTheme(textScale = settings.textScale) {
-              androidx.compose.runtime.CompositionLocalProvider(com.rm.apogee.ui.LocalSavesToFiles provides host.savesToFiles) {
+              androidx.compose.runtime.CompositionLocalProvider(
+                  com.rm.apogee.ui.LocalSavesToFiles provides host.savesToFiles,
+                  com.rm.apogee.ui.LocalWeatherSetting provides { session?.weatherSetting ?: settings.weatherIntensity },
+              ) {
                 // Back follows AppScreen.parent. Flight has no parent, so a stray gesture can't
                 // throw away a flight.
                 BackHandler(enabled = appScreen.parent != null) {
@@ -472,6 +555,7 @@ class ApogeeApp(private val host: AppHost) {
                         onCareer = ::switchMode,
                         program = careerState,
                         pinned = careerGoal,
+                        onUnlock = { programAt = it; navigateTo(AppScreen.PROGRAM) },
                         networked = host.networked,
                         worldName = worldsShown.firstOrNull { it.id == currentSlot.id }?.name ?: currentSlot.name,
                         onBack = ::goBack,
@@ -505,8 +589,13 @@ class ApogeeApp(private val host: AppHost) {
                             pinned = careerGoal,
                             onPin = { feat -> pin(currentSlot.id, feat); careerGoal = pinnedIn(currentSlot.id, state) },
                             logbook = logbook,
+                            onTour = { navigateTo(AppScreen.GRAND_TOUR) },
                             onClose = ::goBack,
+                            startAt = programAt,
                         )
+                    }
+                    AppScreen.GRAND_TOUR -> careerState?.let { state ->
+                        state.grandTour?.let { com.rm.apogee.ui.screens.GrandTourScreen(it, state, logbook, craftPictures, onClose = ::goBack) }
                     }
                     AppScreen.LOGBOOK -> logbook?.let { com.rm.apogee.ui.screens.LogbookScreen(it, placesFound, onClose = ::goBack) }
                     AppScreen.RESUME_FLIGHT -> com.rm.apogee.ui.screens.ResumeFlightScreen(
@@ -661,6 +750,7 @@ class ApogeeApp(private val host: AppHost) {
                         onExit = { navigateTo(if (tutorialFlight) AppScreen.TUTORIALS else AppScreen.PLAY) },
                         onAssembly = if (session?.assemblyDesign != null) ::returnToAssembly else null,
                         onSettings = { releaseKeys(); gestures.cancel(); flightSettingsOpen = true },
+                        craftPictures = craftPictures,
                         controlHint = ::controlHint,
                         onTutorialKeep = { tutorialRun = null; hudState.tutorial = null },
                         onTutorials = { navigateTo(AppScreen.TUTORIALS) },
@@ -845,8 +935,9 @@ class ApogeeApp(private val host: AppHost) {
         val wasInWorld = appScreen.needsWorldSurface
         val wasBrowsing = appScreen == AppScreen.JOIN_GAME
         if (target !in quickMenus || careerMode) cancelQuickPreparation()
+        if (target != AppScreen.PROGRAM) programAt = null
         appScreen = target
-        if (target == AppScreen.QUICK_LAUNCH) showPictureSurface() else hidePictureSurface()
+        if (target == AppScreen.QUICK_LAUNCH || target == AppScreen.GRAND_TOUR) showPictureSurface() else hidePictureSurface()
         if (target == AppScreen.RESUME_FLIGHT) refreshResumeCraft()
         if (target == AppScreen.CREW) refreshCrew()
         if (target == AppScreen.PLAY || target == AppScreen.PROGRAM) refreshProgram()
@@ -884,7 +975,7 @@ class ApogeeApp(private val host: AppHost) {
     /** Whether [target] needs a universe that can't be played. Says why, and drops what was to be flown. */
     private fun refuses(target: AppScreen): Boolean {
         when (target) {
-            AppScreen.RESUME_FLIGHT, AppScreen.CREW, AppScreen.PROGRAM, AppScreen.LOGBOOK -> openSoloWorld()
+            AppScreen.RESUME_FLIGHT, AppScreen.CREW, AppScreen.PROGRAM, AppScreen.GRAND_TOUR, AppScreen.LOGBOOK -> openSoloWorld()
             // Straight from a flight the craft is already off the world, so let it in: the launch asks again.
             AppScreen.BUILDER -> if (tutorialBuild || session != null) return false else openSoloWorld()
             AppScreen.FLIGHT -> if (pendingMode is SessionMode.Solo || pendingMode is SessionMode.Host) openSoloWorld() else return false
@@ -1013,7 +1104,10 @@ class ApogeeApp(private val host: AppHost) {
             saver.delete(savePointKey(slot.id)) { saver.delete(slot.id) { worldSlots.delete(slot) } }
         }
         savePoints.remove(slot.id)
-        if (gone) pin(slot.id, null)
+        if (gone) {
+            pin(slot.id, null)
+            rememberToursShown(com.rm.apogee.core.career.ToursShown.parse(settings.toursShown).within(slot.id, null))
+        }
         // Gone, so back to the first, which a delete only empties.
         if (playing && gone) playWorld(worldSlots.list().first())
         else {
@@ -1458,7 +1552,14 @@ class ApogeeApp(private val host: AppHost) {
     /** The button or key that works [control] with what's in hand, or null for touch only. */
     private fun controlHint(control: com.rm.apogee.game.tutorial.Control): String? {
         val action = control.action ?: return null
-        if (hudState.padActive) return padConfig.bindings.buttonFor(com.rm.apogee.input.PadLayer.FLYING, action)?.label?.substringBefore(" (")
+        if (hudState.padActive) {
+            if (action == com.rm.apogee.input.PadAction.MAP_BURN || action == com.rm.apogee.input.PadAction.MAP_PICK) return mapButton(action)
+            // What a button does held has no button of its own.
+            val bindings = padConfig.bindings
+            val button = bindings.buttonFor(com.rm.apogee.input.PadLayer.FLYING, action)
+                ?: com.rm.apogee.input.PadButton.entries.firstOrNull { com.rm.apogee.input.PadInput.heldFor(bindings.action(com.rm.apogee.input.PadLayer.FLYING, it)) == action }
+            return button?.label?.substringBefore(" (")
+        }
         return if (hudState.keyboardFirst) com.rm.apogee.input.FlightKeys.label(action) else null
     }
 
@@ -1468,6 +1569,8 @@ class ApogeeApp(private val host: AppHost) {
 
     /** Keys pressed or held while a panel had the keyboard. They do nothing until they're let go, since a held key repeats. */
     private val panelKeys = HashSet<String>()
+    /** Keys held that went to the map's burn tool. */
+    private val toolKeys = HashSet<String>()
     private var throttleKeysAt = 0L
 
     /** The SAS key, which toggles on a tap and opens the list held. */
@@ -1484,6 +1587,7 @@ class ApogeeApp(private val host: AppHost) {
         if (appScreen != AppScreen.FLIGHT || session == null) {
             keysDown.clear()
             panelKeys.clear()
+            toolKeys.clear()
             return false
         }
         // Typing isn't flying, nor is working a panel.
@@ -1499,6 +1603,7 @@ class ApogeeApp(private val host: AppHost) {
         // The list has the keyboard while it's open. SAS again closes it.
         if (hudState.sasPickerOpen) {
             letGoKeys()
+            if (!down) toolKeys.remove(code)
             if (sasCode && (if (down) sasKey.press(System.nanoTime()) else { sasKey.release(); false })) {
                 sasKey.used()
                 hudState.sasPickerOpen = false
@@ -1508,6 +1613,18 @@ class ApogeeApp(private val host: AppHost) {
         if (sasCode) {
             if (down) sasKey.press(System.nanoTime())
             else if (sasKey.release()) padAction(com.rm.apogee.input.PadAction.SAS)
+            return true
+        }
+        // The map's burn tool has these while it's open. One held as it closes does nothing till it's let go.
+        val tool = hudState.mapTool
+        val mapKey = com.rm.apogee.input.FlightKeys.mapKey(code)
+        if (mapKey != null && (tool.isOpen || code in toolKeys)) {
+            if (!down) { toolKeys.remove(code); tool.release(mapKey) }
+            else if (toolKeys.add(code)) tool.press(mapKey, mapToolTarget, keys = true)
+            return true
+        }
+        if (hudState.mapMode && mapKey == com.rm.apogee.game.MapKey.DO) {
+            if (down && toolKeys.add(code)) padAction(com.rm.apogee.input.PadAction.MAP_PICK, keys = true)
             return true
         }
         val was = code in keysDown
@@ -1523,7 +1640,7 @@ class ApogeeApp(private val host: AppHost) {
             "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight" -> throttleKeysAt = 0L
             else -> {
                 val action = com.rm.apogee.input.FlightKeys.action(code, hudState.isSuit) ?: return false
-                if (pressed) padAction(action)
+                if (pressed) padAction(action, keys = true)
             }
         }
         return true
@@ -1552,9 +1669,12 @@ class ApogeeApp(private val host: AppHost) {
         get() = hudState.chatOpen || com.rm.apogee.ui.components.Typing.active ||
             !hudState.sasPickerOpen && padMode() != com.rm.apogee.input.PadMode.FLIGHT
 
-    /** Lets go of the craft, and of the keys down until they're pressed again. */
+    /** Lets go of the craft and the map's burn tool, and of the keys down until they're pressed again. */
     private fun leaveKeys() {
         panelKeys.addAll(keysDown)
+        panelKeys.addAll(toolKeys)
+        if (toolKeys.isNotEmpty()) hudState.mapTool.letGo()
+        toolKeys.clear()
         sasKey.clear()
         letGoKeys()
     }
@@ -1562,6 +1682,8 @@ class ApogeeApp(private val host: AppHost) {
     /** Lets go of every key, when the window loses the keyboard and key-ups won't come. */
     fun releaseKeys() {
         panelKeys.clear()
+        toolKeys.clear()
+        hudState.mapTool.letGo()
         sasKey.clear()
         letGoKeys()
     }
@@ -1628,6 +1750,7 @@ class ApogeeApp(private val host: AppHost) {
     private fun onToggleMap() {
         val current = session ?: return
         val enabled = !hudState.mapMode
+        if (!enabled) hudState.mapTool.close(mapToolTarget)
         hudState.mapMode = enabled
         current.mapMode = enabled
         if (enabled) hudState.mapFocus = current.mapFocusName
@@ -1815,6 +1938,8 @@ class ApogeeApp(private val host: AppHost) {
         } else {
             flyingSolo = pendingMode is SessionMode.Solo
             tutorialFlight = pendingMode is SessionMode.Tutorial
+            tourSeenIn = null
+            tourDue = false
             flownCareer = when (pendingMode) {
                 is SessionMode.Tutorial -> null
                 is SessionMode.Joined -> lastJoin?.let { "${it.host}:${it.port}" }
@@ -2097,6 +2222,42 @@ class ApogeeApp(private val host: AppHost) {
         val pins = com.rm.apogee.core.career.CareerPins.parse(settings.careerPins).with(career, feat).toString()
         if (pins != settings.careerPins) rememberSetting { settings.careerPins = pins }
     }
+
+    private val tourPage = com.rm.apogee.game.TourPage()
+
+    /** The career [tourDue] was last worked out for, and whether its Grand Tour's page is still to be shown. */
+    private var tourSeenIn: com.rm.apogee.core.career.CareerState? = null
+    private var tourDue = false
+
+    private fun rememberToursShown(shown: com.rm.apogee.core.career.ToursShown) {
+        if (shown.toString() != settings.toursShown) rememberSetting { settings.toursShown = shown.toString() }
+    }
+
+    /** Opens the Grand Tour's page in [current] when there's a medal it hasn't shown and nothing's in the way. */
+    private fun offerTour(current: GameSession) {
+        val career = flownCareer ?: return
+        val state = current.career ?: return
+        if (state !== tourSeenIn) {
+            tourSeenIn = state
+            val shown = com.rm.apogee.core.career.ToursShown.parse(settings.toursShown).within(career, state.grandTour)
+            rememberToursShown(shown)
+            tourDue = shown.due(career, state.grandTour)
+            // Taken back while it was open.
+            if (state.grandTour == null) hudState.tourOpen = false
+        }
+        val tour = state.grandTour
+        if (!tourDue || tour == null) return
+        val elsewhere = appScreen != AppScreen.FLIGHT || flightSettingsOpen || flightControllerOpen || current.choosingCraft
+        if (elsewhere || !tourPage.opens(hudState, current.controlledGrounded, hudState.afloat, current.controlledParked, System.nanoTime() / 1e9)) return
+        tourDue = false
+        rememberToursShown(com.rm.apogee.core.career.ToursShown.parse(settings.toursShown).with(career, tour))
+        hudState.tourOpen = true
+    }
+
+    private val craftPictures = com.rm.apogee.ui.screens.CraftPictures(
+        of = { partThumbnails.pictures[partThumbnails.largeCraftKey(it)] },
+        request = { partThumbnails.requestLargeCraft(it, StockParts.catalog) },
+    )
 
     /** Writes the solo world now, on this thread. With a flight still going, see [saveFlight]. */
     private fun saveSoloWorld() = saveSoloWorld { it.save() }
@@ -2466,6 +2627,22 @@ class ApogeeApp(private val host: AppHost) {
         host.runOnMain { host.renderAt(wanted) }
     }
 
+    /** The keys held, the controller and the map's burn tool, once a frame. */
+    private fun controlsTick(now: Long) {
+        if (keysDown.isNotEmpty() || toolKeys.isNotEmpty()) { if (keysElsewhere) leaveKeys() else throttleKeys(now) }
+        if (sasKey.held(now)) padAction(com.rm.apogee.input.PadAction.SAS_LIST)
+        pad.tick(
+            now, padMode(),
+            when {
+                hudState.mapMode -> com.rm.apogee.input.PadLayer.MAP
+                hudState.isSuit -> com.rm.apogee.input.PadLayer.ON_FOOT
+                else -> com.rm.apogee.input.PadLayer.FLYING
+            },
+            padTarget, padPanel,
+        )
+        mapToolTick(now)
+    }
+
     /** The HUD's values brought up to date, once each frame the display shows. */
     private fun frameTick() {
                 val glRenderer = renderer ?: return
@@ -2473,17 +2650,7 @@ class ApogeeApp(private val host: AppHost) {
                 applyResolution(glRenderer, session)
                 hudState.frameTimeMillis = glRenderer.lastFrameTimeNanos.get() / 1_000_000f
 
-                if (keysDown.isNotEmpty()) { if (keysElsewhere) leaveKeys() else throttleKeys(System.nanoTime()) }
-                if (sasKey.held(System.nanoTime())) padAction(com.rm.apogee.input.PadAction.SAS_LIST)
-                pad.tick(
-                    System.nanoTime(), padMode(),
-                    when {
-                        hudState.mapMode -> com.rm.apogee.input.PadLayer.MAP
-                        hudState.isSuit -> com.rm.apogee.input.PadLayer.ON_FOOT
-                        else -> com.rm.apogee.input.PadLayer.FLYING
-                    },
-                    padTarget,
-                )
+                controlsTick(System.nanoTime())
                 session?.let { current ->
                     val quality = settings.qualityOverride ?: detectedTier
                     if (quality != null) {
@@ -2578,6 +2745,7 @@ class ApogeeApp(private val host: AppHost) {
                             if (hudState.goal == null && hudState.statusOpen == HudState.STATUS_GOAL) hudState.statusOpen = null
                         }
                     }
+                    offerTour(current)
                     current.worldFirsts.let { if (it != hudState.worldFirsts) hudState.worldFirsts = it }
                     current.logbook.let { if (it !== hudState.logbook) hudState.logbook = it }
                     current.placesFound.let { if (it !== hudState.placesFound) hudState.placesFound = it }

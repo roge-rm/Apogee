@@ -97,7 +97,7 @@ object Tutorials {
             Step("Stage when the first stage runs dry", point = { v -> Control.STAGE.takeIf { v.stageFuel < 0.02 } }) { v, r -> v.stage != r.stepStart?.stage },
             Step("Cut the engine at an 80 km high point", point = { v -> Control.THROTTLE_DOWN.takeIf { v.apoapsis >= 80_000.0 } }) { v, _ -> v.apoapsis >= 80_000.0 && v.throttle < 0.05 },
             Step("Open the map", Control.MAP) { v, _ -> v.mapMode },
-            Step("Plan a burn at the high point") { v, _ -> v.burnPlanned },
+            Step("Plan a burn at the high point", padPoint = ::burnTool) { v, _ -> v.burnPlanned },
             Step("Do the burn to make an orbit") { v, _ -> v.inOrbit },
         ),
     )
@@ -124,14 +124,14 @@ object Tutorials {
         ),
         listOf(
             Step("Open the map", Control.MAP) { v, _ -> v.mapMode || v.burnPlanned || bound(v) },
-            Step("Zoom out, tap Luna and pick Set target") { v, _ -> v.targetBody == LUNA || bound(v) },
-            Step("Tap PE on your path and pick Add burn", instead = ::startAgain) { v, _ -> planned(v) || bound(v) },
-            Step("Slide PRO to about 850 to meet Luna", holdFor = 1.0, back = ::unburned, backFor = LOST_FOR, instead = ::startAgain) { v, _ -> planned(v) && v.burnReaches == LUNA && v.burnPasses > 0.0 || bound(v) },
+            Step("Zoom out, tap Luna and pick Set target", pad = "Go to Luna with L1 or R1 and pick Set target", padPoint = ::burnTool) { v, _ -> v.targetBody == LUNA || bound(v) },
+            Step("Tap PE on your path and pick Add burn", instead = ::startAgain, pad = "Go to PE and pick Add burn", padPoint = ::burnTool) { v, _ -> planned(v) || bound(v) },
+            Step("Slide PRO to about 850 to meet Luna", holdFor = 1.0, back = ::unburned, backFor = LOST_FOR, instead = ::startAgain, pad = "Set PRO to about 850 to meet Luna", padPoint = ::burnTool) { v, _ -> planned(v) && v.burnReaches == LUNA && v.burnPasses > 0.0 || bound(v) },
             Step("Close the map, hold SAS and pick Prograde", point = ::sasList, back = ::unburned, backFor = LOST_FOR) { v, _ -> holding(v, SasMode.PROGRADE) || bound(v) },
-            Step("Tap Warp to and wait for the burn", back = ::unburned, backFor = LOST_FOR) { v, _ -> v.burnIn < 30.0 || bound(v) },
+            Step("Tap Warp to and wait for the burn", back = ::unburned, backFor = LOST_FOR, pad = "Pick Warp to on the map and wait for the burn", padPoint = ::burnTool) { v, _ -> v.burnIn < 30.0 || bound(v) },
             Step("Full throttle when it says Burn now", point = { v -> Control.THROTTLE.takeIf { v.burnIn <= 0.0 } }, back = ::unburned, backFor = LOST_FOR) { v, _ -> v.throttle > 0.5 && v.burnIn < 5.0 || bound(v) },
             Step("Cut the engine when the burn is done", point = { v -> cutting(v, v.reaches == LUNA) }, back = ::unburned, backFor = LOST_FOR) { v, _ -> bound(v) && v.throttle < 0.05 },
-            Step("On the map, tap IN and pick Warp here", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::missed, backFor = LOST_FOR) { v, _ -> atLuna(v) },
+            Step("On the map, tap IN and pick Warp here", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::missed, backFor = LOST_FOR, pad = "On the map, go to IN and pick Warp here", padPoint = ::burnTool) { v, _ -> atLuna(v) },
             Step("Close the map, hold SAS and pick Retrograde", point = ::sasList, back = ::missed, backFor = LOST_FOR) { v, _ -> atLuna(v) && (holding(v, SasMode.RETROGRADE) || caught(v)) },
             Step("Warp to PE, then burn until you're in orbit", point = { v -> if (falling(v) && !caught(v)) Control.THROTTLE else cutting(v, caught(v)) }, back = ::missed, backFor = LOST_FOR) { v, _ -> caught(v) && v.throttle < 0.05 },
             Step("Burn till PE says suborbital, and 10 s more", point = { v -> cutting(v, steep(v)) }, back = ::missed, backFor = LOST_FOR) { v, r -> steep(v) && v.throttle < 0.05 || atLuna(v) && v.stage != r.first?.stage },
@@ -150,13 +150,19 @@ object Tutorials {
             partner = { StockCraft.dockProbe(it) }, chase = TutorialStart.Chase(altitude = 140_000.0, burnIn = 900.0),
         ),
         listOf(
-            Step("On the map, tap Dock Probe and pick Set target", point = { v -> Control.MAP.takeIf { !v.mapMode } }) { v, _ -> v.targetCraft },
-            Step("Tap PE on your path and pick Add burn", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::untargeted) { v, _ -> v.targetCraft && planned(v) || meeting(v) },
-            Step("Slide PRO to about 25 to pass under 3 km away", holdFor = 1.0, back = ::unplanned) { v, _ -> planned(v) && v.passes < 3_000.0 || meeting(v) },
+            Step("On the map, tap Dock Probe and pick Set target", point = { v -> Control.MAP.takeIf { !v.mapMode } }, pad = "On the map, R1 to Dock Probe and Set target", padPoint = ::burnTool) { v, _ -> v.targetCraft },
+            Step("Tap PE on your path and pick Add burn", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::untargeted, pad = "Go to PE and pick Add burn", padPoint = ::burnTool) { v, _ -> v.targetCraft && planned(v) || meeting(v) },
+            Step("Slide PRO to about 25 to pass under 3 km away", holdFor = 1.0, back = ::unplanned, pad = "Set PRO to about 25 to pass under 3 km away", padPoint = ::burnTool) { v, _ -> planned(v) && v.passes < 3_000.0 || meeting(v) },
             Step("Close the map, hold SAS and pick Prograde", point = ::sasList, back = ::unplanned) { v, _ -> holding(v, SasMode.PROGRADE) || meeting(v) },
-            Step("Tap Warp to, then burn until it's done", point = { v -> Control.THROTTLE.takeIf { v.burnIn <= 0.0 && v.throttle < 0.05 } }, back = ::unplanned) { v, _ -> meeting(v) && v.throttle < 0.05 },
-            Step("On the map, tap NEAR and pick Warp here", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::unplanned) { v, _ -> close(v) && (v.passesIn < 90.0 || v.closingSpeed < 0.0) },
-            Step("Tap ORB by the navball until it says TGT", point = { v -> Control.MAP.takeIf { v.mapMode } }, back = ::unplanned) { v, _ -> v.targetCraft && v.navTarget || beside(v) },
+            Step(
+                "Tap Warp to, then burn until it's done", point = { v -> Control.THROTTLE.takeIf { v.burnIn <= 0.0 && v.throttle < 0.05 } }, back = ::unplanned,
+                pad = "Pick Warp to on the map, then do the burn", padPoint = { v -> burnTool(v).takeIf { v.burnIn > 30.0 } },
+            ) { v, _ -> meeting(v) && v.throttle < 0.05 },
+            Step("On the map, tap NEAR and pick Warp here", point = { v -> Control.MAP.takeIf { !v.mapMode } }, back = ::unplanned, pad = "On the map, go to NEAR and pick Warp here", padPoint = ::burnTool) { v, _ -> close(v) && (v.passesIn < 90.0 || v.closingSpeed < 0.0) },
+            Step(
+                "Tap ORB by the navball until it says TGT", point = { v -> Control.MAP.takeIf { v.mapMode } }, back = ::unplanned,
+                pad = "Hold the camera button until it says TGT", padPoint = { v -> if (v.mapMode) Control.MAP else Control.NAVBALL },
+            ) { v, _ -> v.targetCraft && v.navTarget || beside(v) },
             Step("Hold SAS, pick Retrograde and burn to a stop", point = { v -> stopping(v, 5.0) }, back = ::unread) { v, _ -> close(v) && v.relativeSpeed < 1.5 },
             Step(
                 "Hold SAS, pick Target, close in under 10 m/s",
@@ -273,6 +279,9 @@ object Tutorials {
         v.sasMode != SasMode.RETROGRADE -> Control.SAS_LIST
         else -> null
     }
+
+    /** The map, then its burn tool, from a controller. */
+    private fun burnTool(v: TutorialView): Control = if (v.mapMode) Control.MAP_BURN else Control.MAP
 
     /** Back to the flight view, then the list of what SAS holds. */
     private fun sasList(v: TutorialView): Control = if (v.mapMode) Control.MAP else Control.SAS_LIST

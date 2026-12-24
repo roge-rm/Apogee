@@ -491,4 +491,76 @@ class ClientPredictionTest {
         )
         for (i in craft.defs.indices) assertEquals("part $i health in the snapshot", craft.health[i], condition.health[i].toDouble(), 0.01)
     }
+
+    /**
+     * A lander coming down on Luna by itself, its client joining or rebuilding its replica [joins]
+     * seconds after its spot's picked, or before for less than 0. Messages take [LATE] ticks. How far apart the two spots
+     * are at the end, and the furthest a snapshot moved the replica from a second after both had one, in metres. An [old] server doesn't say where its spot is.
+     */
+    private fun landingJoined(joins: Double, old: Boolean = false): Pair<Double, Double> {
+        val dt = 1.0 / 60.0
+        val server = World.default(catalog)
+        val luna = server.system.body("luna")
+        val fixed = com.rm.apogee.core.math.Vec3(1.0, 0.1, 0.2).normalized()
+        val up = luna.rotationAt(server.time).rotate(fixed)
+        val position = up * (luna.radius + luna.terrain!!.elevation(fixed) + 800.0)
+        val motion = up * -20.0 + luna.spinAxis.cross(up).normalizeInPlace() * 24.0
+        val craft = server.spawnAt(StockCraft.lander(catalog), "luna", position, luna.surfaceVelocityAt(position, com.rm.apogee.core.math.Vec3()) + motion, com.rm.apogee.core.math.quatFromTo(com.rm.apogee.core.math.Vec3.unitY(), motion.normalized() * -1.0))
+        server.stage(craft)
+        server.apply(Command.SetAutopilot(craft.id.raw, autoBurn = false, autoLand = true))
+        var ticks = 0
+        if (joins >= 0.0) {
+            while (!craft.landSpotMoved && ticks++ < 6_000) server.step(dt)
+            repeat((joins / dt).toInt()) { server.step(dt) }
+        }
+        val sent = ArrayDeque<Triple<VesselKinematics, com.rm.apogee.core.world.ServerMessage.CraftSystems, Pair<Double, List<Float>>>>()
+        val prediction = ClientPrediction(catalog)
+        var worst = 0.0
+        var since = 0
+        var held = 0
+        var known: com.rm.apogee.core.world.ServerMessage.CraftSystems? = null
+        ticks = 0
+        while (craft.control.autoLand && ticks < 6_000) {
+            if (ticks % 3 == 0) sent += Triple(kinematicsOf(server, craft.id), server.systemsOf(craft), server.time to craft.flatResources())
+            server.step(dt)
+            ticks++
+            val local = prediction.replica
+            if (prediction.isReady) prediction.advance(dt)
+            if (sent.isNotEmpty() && server.time - sent.first().third.first >= LATE * dt - 1e-9) {
+                val (state, systems, at) = sent.removeFirst()
+                if (local == null) prediction.adopt(craft.design, state, at.first)
+                val replica = prediction.replica!!
+                val before = replica.body.position.copy()
+                prediction.reconcile(state, server.time - at.first, at.first)
+                since++
+                if (craft.landSpotMoved && ++held > 20) worst = maxOf(worst, before.distanceTo(replica.body.position))
+                prediction.sync(craft.currentStage, craft.design.parts.indices.filter { craft.isActivated(it) }, at.second)
+                // Systems come four times a second.
+                if (since % 5 == 0) known = systems
+            }
+            known?.let { prediction.syncSystems(if (old) it.copy(landSpot = 0) else it); prediction.syncPlan(emptyList(), autoBurn = false, autoLand = true, targetBody = "") }
+            if (craft.touchingGround) break
+        }
+        val replica = prediction.replica!!
+        return replica.control.keepPoint.normalized().distanceTo(craft.control.keepPoint.normalized()) * luna.radius to worst
+    }
+
+    @Test
+    fun `a replica that joins or is rebuilt halfway down makes for the server's landing spot`() {
+        for (joins in listOf(-1.0, 0.0, 6.0, 14.0)) {
+            val (apart, worst) = landingJoined(joins)
+            println("joined $joins s after: spots $apart m apart, corrected up to $worst m")
+            assertTrue("joined $joins s after its spot's picked, the replica's is $apart m off", apart < 0.01)
+            assertTrue("joined $joins s after, corrected by $worst m", worst < 0.05)
+        }
+        // From an older server it picks its own, near enough.
+        val (apart, worst) = landingJoined(6.0, old = true)
+        println("an older server: spots $apart m apart, corrected up to $worst m")
+        assertTrue("from an older server, $apart m off and corrected by $worst m", apart > 0.0 && apart < 20.0 && worst < 0.5)
+    }
+
+    private companion object {
+        /** How long a message takes to arrive, in ticks. */
+        const val LATE = 6
+    }
 }

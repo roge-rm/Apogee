@@ -96,7 +96,10 @@ enum class PadAction(val id: String, val label: String, val group: PadGroup, val
     MAP("map", "Map view", PadGroup.VIEW),
     MAP_FOCUS("map-focus", "Map: look at the next", PadGroup.VIEW),
     MAP_PICK("map-pick", "Map: pick what's in the middle", PadGroup.VIEW),
-    CAMERA_MODE("camera", "Camera mode", PadGroup.VIEW),
+    MAP_BURN("map-burn", "Map: plan a burn", PadGroup.VIEW),
+    /** Held for half a second, [NAV_FRAME] instead. See [PadInput]. */
+    CAMERA_MODE("camera", "Camera mode, held for the navball", PadGroup.VIEW),
+    NAV_FRAME("nav-frame", "What the navball goes by", PadGroup.VIEW),
     ZOOM_IN("zoom-in", "Zoom in", PadGroup.VIEW, held = true),
     ZOOM_OUT("zoom-out", "Zoom out", PadGroup.VIEW, held = true),
     WARP_FASTER("warp-faster", "Time faster", PadGroup.VIEW),
@@ -162,7 +165,7 @@ class PadBindings private constructor(
         /**
          * The Retroid Pocket Mini V2 layout, and the default: left stick steers, right looks,
          * triggers throttle, shoulders roll, A stages, B brakes, X is SAS (held, its list), Y the map, D-pad zooms
-         * and warps, stick clicks are thrusters and camera mode, Select gear and legs (held,
+         * and warps, stick clicks are thrusters and camera mode (held, what the navball goes by), Select gear and legs (held,
          * lights), Start the flight menu. On foot, A jumps, B grabs a ladder, X boards and Select plants a flag.
          */
         val RETROID_MINI: PadBindings = run {
@@ -194,7 +197,7 @@ class PadBindings private constructor(
                 PadButton.R2 to PadAction.SWIM_UP,
             )
             // On the map both sticks turn the view, the triggers zoom, A picks what's in the
-            // middle, X looks at the next thing, and B or Y go back to flying. The rest fly.
+            // middle, X looks at the next thing, the right stick click plans a burn, and B or Y go back to flying. The rest fly.
             val onMap = flying + mapOf(
                 PadButton.A to PadAction.MAP_PICK,
                 PadButton.B to PadAction.MAP,
@@ -202,6 +205,7 @@ class PadBindings private constructor(
                 PadButton.Y to PadAction.MAP,
                 PadButton.L2 to PadAction.ZOOM_OUT,
                 PadButton.R2 to PadAction.ZOOM_IN,
+                PadButton.R3 to PadAction.MAP_BURN,
                 PadButton.UP to PadAction.ZOOM_IN,
                 PadButton.DOWN to PadAction.ZOOM_OUT,
                 PadButton.LEFT to PadAction.WARP_SLOWER,
@@ -236,7 +240,8 @@ class PadBindings private constructor(
                 }
                 val button = PadButton.entries.firstOrNull { it.id == name } ?: continue
                 val action = PadAction.byId(value) ?: continue
-                bindings = bindings.with(layer, button, action)
+                // The camera has no modes on the map, so its button there plans burns.
+                bindings = bindings.with(layer, button, if (layer == PadLayer.MAP && action == PadAction.CAMERA_MODE) PadAction.MAP_BURN else action)
             }
             return bindings
         }

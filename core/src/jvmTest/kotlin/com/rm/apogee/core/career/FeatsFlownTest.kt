@@ -104,13 +104,14 @@ class FeatsFlownTest {
     }
 
     @Test
-    fun `fifty kilometres out over the sea and home again is a Long Haul`() {
+    fun `fifty kilometres out over the sea and home again to the runway is a Long Haul at gold`() {
         val world = careerWorld()
         val jet = launch(world, StockCraft.sparrow(catalog), "airfield")
         val pilot = circuit(world, jet, out = 52_000.0, cruise = 0.55)
         assertTrue("never landed: ${pilot.speed()} m/s, ${pilot.height()} m up, fuel ${fuel(jet)}", pilot.speed() < 0.5 && jet.touchingGround)
         val feats = earned(world)
         assertTrue("no Long Haul: $feats, flown ${jet.log?.flown}, fuel left ${fuel(jet)}", Feat.LONG_HAUL.id in feats)
+        assertEquals("${jet.log?.flown}", Grade.GOLD.ordinal, feats[Feat.LONG_HAUL.id])
         assertTrue("no First Flight: $feats", Feat.FIRST_FLIGHT.id in feats)
     }
 
@@ -183,7 +184,7 @@ class FeatsFlownTest {
     // --- ground and sea -------------------------------------------------------------
 
     @Test
-    fun `the Trundler driven round and round the launch complex for ten kilometres is a Road Trip`() {
+    fun `the Trundler driven round and round the launch complex for three kilometres is a Road Trip`() {
         val world = careerWorld()
         val rover = launch(world, StockCraft.rover(catalog), "cape")
         val driver = Driver(world, rover, sense = Driver.ROVER)
@@ -214,7 +215,7 @@ class FeatsFlownTest {
     }
 
     @Test
-    fun `the Trundler driven two kilometres across Luna's mare is an Off-World Rover`() {
+    fun `the Trundler driven a kilometre across Luna's mare is an Off-World Rover`() {
         val world = careerWorld()
         val luna = world.system.body("luna")
         val terrain = luna.terrain!!
@@ -255,20 +256,20 @@ class FeatsFlownTest {
     }
 
     @Test
-    fun `the Skiff sailed round the harbour for five kilometres and stopped there is Seaworthy`() {
+    fun `the Skiff sailed round the harbour for a kilometre and a half and stopped there is Seaworthy`() {
         val world = careerWorld()
         val boat = launch(world, StockCraft.skiff(catalog), "harbour")
         world.apply(Command.Stage(boat.id.raw))
         val driver = Driver(world, boat, sense = Driver.BOAT)
         var t = 0.0
-        while (t < 3_000.0 && (boat.log?.sailed ?: 0.0) < 5_200.0) {
+        while (t < 3_000.0 && (boat.log?.sailed ?: 0.0) < 1_600.0) {
             // Round and round, tiller a little under half over. The circle wanders each lap, and
-            // half over runs her aground short of five kilometres.
+            // half over can run her aground.
             driver.wheel(0.4)
             driver.throttle(1.0)
             world.step(dt); t += dt
         }
-        assertTrue("sailed only ${boat.log?.sailed} m", (boat.log?.sailed ?: 0.0) >= 5_000.0)
+        assertTrue("sailed only ${boat.log?.sailed} m", (boat.log?.sailed ?: 0.0) >= 1_500.0)
         // Engine off, and let her come to rest.
         driver.wheel(0.0)
         driver.throttle(0.0)
@@ -278,7 +279,7 @@ class FeatsFlownTest {
     }
 
     @Test
-    fun `the Sloop sailed a kilometre with no engine is Under Sail, and a skiff's motor never is`() {
+    fun `the Sloop sailed half a kilometre with no engine is Under Sail, and a skiff's motor never is`() {
         val world = careerWorld()
         // A fresh breeze on her beam, out on open water off the Cape.
         world.steadyWind = com.rm.apogee.core.math.Vec3(0.0, 12.0, 0.0)

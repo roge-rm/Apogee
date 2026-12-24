@@ -129,6 +129,8 @@ class ClientPrediction(
         // Station keeping and gas cell trim too, since the keeper has the throttle.
         local.control.keeping = systems.keeping
         if (systems.keeping) local.control.keepPoint.setTo(systems.keepPoint)
+        // And where its auto land comes down, or the two could pick different spots.
+        local.tellLandSpot(systems.landSpot, systems.keepPoint)
         local.ballonet = systems.ballonet.toDouble()
         // Lightning's outage as the server has it, since the strike may have gone to another craft.
         world?.let { local.stunnedUntil = if (systems.stunned > 0f) it.clockOf(local) + systems.stunned else 0.0 }
@@ -262,6 +264,12 @@ class ClientPrediction(
         world?.felledScatter?.addAll(ids)
     }
 
+    /** How long before [burn] warp should stop for the craft to turn onto it, in seconds, or NaN with no replica. */
+    fun burnLead(burn: com.rm.apogee.core.world.PlannedBurn): Double {
+        val local = vessel ?: return Double.NaN
+        return world?.burnLead(local, burn) ?: Double.NaN
+    }
+
     /** Fires the next stage locally, so staging feels immediate too. */
     fun stage() {
         if (!heard) return
@@ -300,7 +308,8 @@ class ClientPrediction(
      * Asleep on the server with nobody at the controls, so the replica isn't stepped; it's drawn
      * carried on from the last snapshot. Saves a lot on a big ship asleep at sea.
      */
-    private var parked = false
+    var parked = false
+        private set
 
     /** How many steps [advance] has taken the replica through, for tests. */
     var stepsTaken = 0L

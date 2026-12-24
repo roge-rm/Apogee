@@ -23,6 +23,9 @@ class TutorialRun(val tutorial: Tutorial) {
     /** The control to light up for the step you're on, or null for none. */
     private var pointing: Control? = null
 
+    /** The same for a controller, where it isn't the same one. */
+    private var padPointing: Control? = null
+
     /** What the step you're on says instead of its own words, or null. */
     private var instead: String? = null
 
@@ -33,7 +36,8 @@ class TutorialRun(val tutorial: Tutorial) {
         get() {
             val count = tutorial.steps.size
             if (finished) return TutorialLine(tutorial.title, count, count, ticked = true, finished = true)
-            return TutorialLine(instead ?: tutorial.steps[index].text, index + 1, count, ticked = !tickedAt.isNaN(), finished = false, point = pointing)
+            return TutorialLine(instead ?: tutorial.steps[index].text, index + 1, count, ticked = !tickedAt.isNaN(), finished = false, point = pointing,
+                padText = if (instead == null) tutorial.steps[index].pad else null, padPoint = padPointing)
         }
 
     /** Takes a look at [view] at [now] seconds. Returns whether [line] changed. */
@@ -69,11 +73,13 @@ class TutorialRun(val tutorial: Tutorial) {
         if (now - heldSince < step.holdFor) return show(step, view)
         tickedAt = now
         pointing = null
+        padPointing = null
         return true
     }
 
     private fun begin(view: TutorialView) {
         pointing = null
+        padPointing = null
         instead = null
         if (!finished) show(tutorial.steps[index], view)
     }
@@ -82,8 +88,10 @@ class TutorialRun(val tutorial: Tutorial) {
     private fun show(step: Step, view: TutorialView): Boolean {
         val control = step.point(view)
         val words = step.instead(view)
-        if (control == pointing && words == instead) return false
+        val padControl = step.padPoint(view)
+        if (control == pointing && padControl == padPointing && words == instead) return false
         pointing = control
+        padPointing = padControl
         instead = words
         return true
     }
@@ -94,5 +102,11 @@ class TutorialRun(val tutorial: Tutorial) {
     }
 }
 
-/** One line of a tutorial on screen: the step's [text], which of how many, whether it's done, and the control to light up. */
-data class TutorialLine(val text: String, val number: Int, val count: Int, val ticked: Boolean, val finished: Boolean, val point: Control? = null)
+/**
+ * One line of a tutorial on screen: the step's [text], which of how many, whether it's done, and
+ * the control to light up. [padText] and [padPoint] are for a controller, where they differ.
+ */
+data class TutorialLine(
+    val text: String, val number: Int, val count: Int, val ticked: Boolean, val finished: Boolean, val point: Control? = null,
+    val padText: String? = null, val padPoint: Control? = null,
+)

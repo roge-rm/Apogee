@@ -66,6 +66,9 @@ class HudState {
     var placesFound: Set<String> by mutableStateOf(emptySet())
     var logbookOpen: Boolean by mutableStateOf(false)
 
+    /** Whether the Grand Tour's page is open, over the flight or over the program. */
+    var tourOpen: Boolean by mutableStateOf(false)
+
     /** The feat this player has pinned in that career, or null for none. */
     var goal: com.rm.apogee.core.career.Feat? by mutableStateOf(null)
 
@@ -391,6 +394,11 @@ class HudState {
     /** Whether the SAS mode and target picker is open. */
     var sasPickerOpen: Boolean by mutableStateOf(false)
 
+    /** Planning burns on the map from a controller or keyboard, and the buttons that open it and pick. */
+    val mapTool = MapTool()
+    var mapBurnButton: String? by mutableStateOf(null)
+    var mapPickButton: String? by mutableStateOf(null)
+
     /**
      * Time: how fast it runs (0 is paused), what was asked for, and whether this player can change
      * it.
@@ -453,14 +461,23 @@ class HudState {
 
     /** Whether something is open over the flight that a controller and the keys should work instead of the craft. */
     val panelOpen: Boolean
-        get() = exitMenuOpen || programOpen || logbookOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
+        get() = exitMenuOpen || tourOpen || programOpen || logbookOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
             lightPickerOpen || retireAsked
+
+    /**
+     * Whether the player is just looking at their own craft, with nothing open, being shown or gone
+     * wrong, so a page may open.
+     */
+    val nothingUp: Boolean
+        get() = !panelOpen && !chatOpen && !mapMode && !connecting && surfaceReady && connectionError == null && !linkLost &&
+            telemetry.destroyed == null && tutorial == null && banner == null && power?.passenger != true && warpRequested <= 1.0
 
     /** Closes the top thing open over the flight, if there is one. True if something closed. */
     fun closePanel(): Boolean {
         when {
             exitMenuOpen -> exitMenuOpen = false
             retireAsked -> retireAsked = false
+            tourOpen -> tourOpen = false
             programOpen -> programOpen = false
             logbookOpen -> logbookOpen = false
             craftListOpen -> craftListOpen = false
@@ -526,6 +543,7 @@ class HudState {
         logbook = null
         placesFound = emptySet()
         logbookOpen = false
+        tourOpen = false
         rcsArmed = false
         rcsSlide = false
         rcsLeft = null
@@ -540,6 +558,7 @@ class HudState {
         stages = emptyList()
         stagesExpanded = false
         sasPickerOpen = false
+        mapTool.leave()
         warp = 1.0
         warpRequested = 1.0
         warpAllowed = false

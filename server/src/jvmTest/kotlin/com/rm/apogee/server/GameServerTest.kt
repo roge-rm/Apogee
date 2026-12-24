@@ -644,6 +644,111 @@ class GameServerTest {
         assertFalse(bob.career!!.feats.containsKey("rendezvous"))
     }
 
+    /** A Grand Tour's details reach the player whose crew made it, with its craft for a picture, and nobody else. */
+    @Test
+    fun `a Grand Tour is sent to its owner alone`() = runTest {
+        val server = GameServer.default(catalog)
+        val world = server.world
+        world.program = com.rm.apogee.core.career.Program()
+        val alice = joinClient(server, backgroundScope, "Alice")
+        val bob = joinClient(server, backgroundScope, "Bob")
+        pumpUntil(server, "careers to arrive") { alice.career != null && bob.career != null }
+        val craft = world.spawnOnSurface(StockCraft.lander(catalog), World.launchSites.first { it.id == "cape" })
+        world.assignOwner(craft, "install-Alice")
+        world.seatCrew(craft)
+        val who = craft.crew.first { it.isNotEmpty() }.first()
+        pumpUntil(server, "the crew to be down at the Cape", maxTicks = 2_000) { world.logbooks.tripOf(who)?.ground == "terra" }
+        world.logbooks.tripOf(who)!!.apply {
+            leftGround = 0.0
+            worlds.addAll(listOf("luna", "rubra", "celer"))
+            up = true
+        }
+        // Down from a flight, with them home from three worlds.
+        craft.wake()
+        craft.trip!!.airborne = true
+        pumpUntil(server, "Alice's Grand Tour to arrive", maxTicks = 2_000) { alice.career?.grandTour != null }
+        assertEquals(listOf("luna", "rubra", "celer"), alice.career!!.grandTour!!.worlds)
+        assertEquals(craft.design, alice.career!!.grandTour!!.design)
+        repeat(20) { server.stepOnce(); yield() }
+        assertNull(bob.career!!.grandTour)
+        assertFalse(bob.career!!.feats.containsKey("grand-tour"))
+    }
+
+    /** Set out in the world's first hours and warped days on alone, a trip still counts, as long as it was for whoever flew it. */
+    @Test
+    fun `a trip flown in a warp bubble counts, with its own length and the world's day`() = runTest {
+        val (server, _, guest) = twoPlayers(WarpPolicy.BUBBLES)
+        val world = server.world
+        world.program = com.rm.apogee.core.career.Program()
+        world.skipTo(3_600.0)
+        val craft = world.vessel(VesselId(guest.controlledVessel!!))!!
+        world.program!!.launched(craft)
+        world.seatCrew(craft)
+        val who = craft.crew.first { it.isNotEmpty() }.first()
+        suspend fun pump(what: String, until: () -> Boolean) = pumpUntil(server, what, maxTicks = 3_000, condition = until)
+        fun trip() = world.logbooks.tripOf(who)
+        var pad = 3
+        // Still over [bodyId]'s first site, [height] metres further up than it would rest.
+        fun putOver(bodyId: String, height: Double) {
+            val site = World.launchSites.first { if (bodyId == "terra") it.id == "cape" else it.bodyId == bodyId }
+            val stand = world.spawnOnSurface(craft.design, site, pad = pad++)
+            craft.referenceBodyId = site.bodyId
+            craft.body.position.setTo(stand.body.position).addScaledInPlace(stand.body.position.normalized(), height)
+            craft.body.orientation.setTo(stand.body.orientation)
+            craft.body.angularVelocity.setZero()
+            world.attractorFor(craft).surfaceVelocityAt(craft.body.position, craft.body.linearVelocity)
+            world.destroy(stand.id, World.RESET_REASON)
+            craft.wake(); craft.touchingGround = false; craft.countGrounded(false, 1.0)
+        }
+        suspend fun orbit() {
+            val orbit = com.rm.apogee.core.orbit.Orbit.circular(2_000_000.0, world.system.body("terra").gravitationalParameter)
+            craft.referenceBodyId = "terra"
+            craft.body.position.setTo(orbit.position)
+            craft.body.linearVelocity.setTo(orbit.velocity)
+            craft.body.angularVelocity.setZero()
+            craft.wake(); craft.touchingGround = false; craft.countGrounded(false, 1.0)
+            repeat(30) { server.stepOnce(); repeat(SETTLE_YIELDS) { yield() } }
+        }
+        pump("the crew to be down at the Cape") { trip()?.ground == "terra" }
+        putOver("terra", 60.0)
+        pump("lift-off") { trip()!!.up }
+        val left = world.time
+        orbit()
+        // Three days on alone, then Luna.
+        guest.send(Command.SetWarp(100_000.0))
+        pump("three days ahead") { world.leadOf(craft) > 3 * 86_400.0 }
+        var lead = 0.0
+        fun leading() { if (world.leadOf(craft) > 0.0) lead = world.leadOf(craft) }
+        for (body in listOf("luna", "rubra", "celer")) {
+            putOver(body, 0.2)
+            pump("a landing on $body") { leading(); body in trip()!!.worlds }
+            if (body == "luna") {
+                assertTrue("still in the bubble", world.leadOf(craft) > 0.0)
+                guest.send(Command.SetWarp(1.0))
+                pump("back on the world's clock") { leading(); world.bubbles.isEmpty() }
+            }
+            orbit()
+        }
+        assertTrue("$lead s ahead", lead > 3 * 86_400.0)
+        putOver("terra", 0.5)
+        pump("home") { !trip()!!.up }
+
+        val owner = craft.owner
+        val took = lead + world.time - left
+        val tour = world.program!!.careerOf(owner).grandTour
+        assertNotNull("no Grand Tour", tour)
+        assertEquals(listOf("luna", "rubra", "celer"), tour!!.worlds)
+        assertEquals("its length", took, tour.seconds, 5.0)
+        assertEquals("the world's day", world.time, tour.at, 5.0)
+        val book = world.logbooks.of(owner)
+        assertEquals(took, book.longestTrip!!.seconds, 5.0)
+        assertEquals(took, book.fastestTrip!!.seconds, 5.0)
+        assertEquals(took, book.best(com.rm.apogee.core.career.Best.LONGEST_FLIGHT)!!.value, 5.0)
+        for ((id, entry) in book.worlds) assertTrue("$id first reached at ${entry.at}, now ${world.time}", entry.at in left..world.time)
+        for ((id, entry) in book.bests) assertTrue("$id set at ${entry.at}, now ${world.time}", entry.at in 0.0..world.time)
+        pump("the guest told") { guest.career?.grandTour?.worlds?.size == 3 }
+    }
+
     /** In free play each player is sent their own logbook, and only its owner is told of a new best. */
     @Test
     fun `each player gets their own logbook, and a new best is told quietly to its owner alone`() = runTest {

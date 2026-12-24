@@ -1,7 +1,12 @@
 package com.rm.apogee.core.career
 
+import com.rm.apogee.core.weather.WeatherIntensity
+
 /** A feat to try next. [grade] is the medal to go for when it's been done already, otherwise null. */
 data class NextFeat(val feat: Feat, val grade: Grade? = null)
+
+/** An unlock worth getting next, and the easiest feat it leads to. [more] is whether that takes other unlocks too. */
+data class NextUnlock(val node: TechNode, val feat: Feat, val more: Boolean = false)
 
 /**
  * Picks the feats a career is ready for, easiest first. Only from what the career has done and
@@ -34,6 +39,7 @@ object NextFeats {
         reach(Feat.LONG_HAUL, kit("engine-zephyr", hangar = 1), after = listOf(Feat.FIRST_FLIGHT)),
         reach(Feat.UNDER_SAIL, kit("sail-sloop", harbour = 1)),
         reach(Feat.HOVER, kit("rotor-main", hangar = 1)),
+        reach(Feat.HAIL_RUN, kit("engine-zephyr", hangar = 1), after = listOf(Feat.FIRST_FLIGHT)),
         reach(Feat.LONG_FLOAT, kit("balloon-small"), after = listOf(Feat.UP_AND_AWAY)),
         reach(Feat.DIVE, kit("pod-pearl", "ballast-trim", harbour = 1)),
         reach(Feat.SEAFLOOR, kit("pod-pearl", "ballast-trim", harbour = 1), after = listOf(Feat.DIVE)),
@@ -50,6 +56,10 @@ object NextFeats {
         reach(Feat.PRECISION_LANDING, kit("leg-stilt", pad = 2), after = listOf(Feat.TOUCHDOWN)),
         reach(Feat.ROVER_OFF_WORLD, kit("wheel-small", pad = 2), after = listOf(Feat.TOUCHDOWN)),
         reach(Feat.OUTPOST, kit("base-core", pad = 2), after = listOf(Feat.TOUCHDOWN)),
+        reach(Feat.STAND_FAST, kit(), after = listOf(Feat.ORBIT)),
+        reach(Feat.RIDE_THE_WAVE, kit("hull-skiff", harbour = 1), after = listOf(Feat.SEAWORTHY)),
+        reach(Feat.STORM_LANDING, kit("engine-zephyr", hangar = 1), after = listOf(Feat.LONG_HAUL)),
+        reach(Feat.DUST_DRIVE, kit("wheel-small", pad = 3), after = listOf(Feat.TOUCHDOWN, Feat.ROAD_TRIP)),
         reach(Feat.SEA_STEAD, kit("deck-sea", "pontoon", harbour = 1)),
         reach(Feat.UNDER_TOW, kit("winch-tow", harbour = 2), after = listOf(Feat.SEAWORTHY)),
         reach(Feat.TALL_SHIP, kit("sail-schooner", harbour = 2), kit("sail-square", harbour = 2), after = listOf(Feat.UNDER_SAIL)),
@@ -65,26 +75,24 @@ object NextFeats {
         reach(Feat.ALIEN_SEA, kit("hull-skiff", pad = 3), after = listOf(Feat.TOUCHDOWN)),
         reach(Feat.ALIEN_DEEP, kit("pod-pearl", "ballast-trim", pad = 3), after = listOf(Feat.TOUCHDOWN, Feat.DIVE)),
         reach(Feat.CLOUD_CITY, kit("deck-sky", pad = 3), after = listOf(Feat.TOUCHDOWN)),
+        reach(Feat.GRAND_TOUR, kit(), after = listOf(Feat.TOUCHDOWN, Feat.HOME_AGAIN)),
     )
+
+    /** Whether [feat] is listed in [state]'s career. All are but the Grand Tour, which waits for what it comes after. */
+    fun listed(state: CareerState, feat: Feat): Boolean =
+        feat != Feat.GRAND_TOUR || state.grade(feat) != null || ORDER.first { it.feat == feat }.after.all { state.grade(it) != null }
 
     /**
      * Up to [count] feats for [state] to try next: unearned ones in reach, one from each branch
      * before a second from any. With too few of those, medals still to be won fill in. [besides]
-     * is left out, being shown already.
+     * is left out, being shown already, and so are those [weather] seldom or never brings.
      */
-    fun pick(state: CareerState, tree: TechTree = TechTree.stock, count: Int = COUNT, besides: Feat? = null): List<NextFeat> {
-        val parts = state.parts(tree)
-        val pad = state.padLevel(tree)
-        val hangar = state.hangarLevel(tree)
-        val harbour = state.harbourLevel(tree)
-        fun inReach(reach: Reach) = reach.after.all { state.grade(it) != null } &&
-            reach.kits.any { it.pad <= pad && it.hangar <= hangar && it.harbour <= harbour && parts.containsAll(it.parts) }
-
-        val fresh = ORDER.filter { it.feat != besides && state.grade(it.feat) == null && inReach(it) }.map { NextFeat(it.feat) }
+    fun pick(state: CareerState, tree: TechTree = TechTree.stock, count: Int = COUNT, besides: Feat? = null, weather: WeatherIntensity = WeatherIntensity.EXTREME): List<NextFeat> {
+        val fresh = fresh(state, tree, weather).filter { it != besides }.map { NextFeat(it) }
         // The next medal up, silvers before golds.
         val medals = ORDER.mapNotNull { reach ->
             val had = state.grade(reach.feat)
-            if (!reach.feat.graded || had == null || had == Grade.GOLD) null else NextFeat(reach.feat, Grade.entries[had.ordinal + 1])
+            if (!reach.feat.graded || reach.feat.oftenFrom > weather || had == null || had == Grade.GOLD) null else NextFeat(reach.feat, Grade.entries[had.ordinal + 1])
         }.sortedBy { it.grade }
 
         val picked = ArrayList<NextFeat>()
@@ -94,6 +102,61 @@ object NextFeats {
         }
         // Easiest first again, medals after.
         return picked.sortedWith(compareBy({ it.grade != null }, { next -> ORDER.indexOfFirst { it.feat == next.feat } }))
+    }
+
+    /** Every unearned feat [state] can try with what it has, easiest first. */
+    private fun fresh(state: CareerState, tree: TechTree, weather: WeatherIntensity): List<Feat> {
+        val parts = state.parts(tree)
+        val pad = state.padLevel(tree)
+        val hangar = state.hangarLevel(tree)
+        val harbour = state.harbourLevel(tree)
+        return ORDER.filter { reach ->
+            state.grade(reach.feat) == null && reach.feat.oftenFrom <= weather && reach.after.all { state.grade(it) != null } &&
+                reach.kits.any { it.pad <= pad && it.hangar <= hangar && it.harbour <= harbour && parts.containsAll(it.parts) }
+        }.map { it.feat }
+    }
+
+    /**
+     * The one unlock [state] should get next, while it has fewer than [COUNT] feats in reach. Of
+     * those it can afford, the one that opens the most new feats, then the easiest, then the
+     * cheapest. If none opens one by itself, the first step to the feat that costs least to reach.
+     */
+    fun unlock(state: CareerState, tree: TechTree = TechTree.stock, weather: WeatherIntensity = WeatherIntensity.EXTREME): NextUnlock? {
+        val now = fresh(state, tree, weather)
+        if (now.size >= COUNT) return null
+        val ready = tree.nodes.filter { state.blocker(tree, it) == null }
+        if (ready.isEmpty()) return null
+        fun place(feat: Feat) = ORDER.indexOfFirst { it.feat == feat }
+        val opens = ready.map { node -> node to fresh(state.copy(nodes = state.nodes + node.id), tree, weather) - now.toSet() }
+        opens.filter { it.second.isNotEmpty() }
+            .minWithOrNull(compareBy({ -it.second.size }, { place(it.second.first()) }, { it.first.cost }))
+            ?.let { (node, feats) -> return NextUnlock(node, feats.first()) }
+
+        // Nodes waiting on a feat not done yet lead nowhere for now.
+        val way = ORDER.filter { reach -> state.grade(reach.feat) == null && reach.feat.oftenFrom <= weather && reach.after.all { state.grade(it) != null } }
+            .mapNotNull { reach -> reach.kits.mapNotNull { missing(it, state, tree) }.minByOrNull { nodes -> nodes.sumOf { it.cost } }?.let { reach.feat to it } }
+            .filter { (_, nodes) -> nodes.any { it in ready } }
+            .minWithOrNull(compareBy({ (_, nodes) -> nodes.sumOf { it.cost } }, { place(it.first) })) ?: return null
+        return NextUnlock(way.second.filter { it in ready }.minBy { it.cost }, way.first, more = way.second.size > 1)
+    }
+
+    /** The nodes still to unlock for [kit], or null when one of them waits on a feat. */
+    private fun missing(kit: Kit, state: CareerState, tree: TechTree): Set<TechNode>? {
+        val need = LinkedHashSet<TechNode>()
+        fun add(node: TechNode): Boolean {
+            if (state.has(node.id) || node in need) return true
+            if (node.needs?.let { it !in state.feats } == true) return false
+            if (!node.requires.all { id -> tree.node(id)?.let(::add) ?: false }) return false
+            need += node
+            return true
+        }
+        fun first(of: (TechNode) -> Boolean) = tree.nodes.filter(of).minByOrNull { it.cost }?.let(::add) ?: false
+        val had = state.parts(tree)
+        for (part in kit.parts) if (part !in had && !first { part in it.parts }) return null
+        if (kit.pad > state.padLevel(tree) && !first { it.pad >= kit.pad }) return null
+        if (kit.hangar > state.hangarLevel(tree) && !first { it.hangar >= kit.hangar }) return null
+        if (kit.harbour > state.harbourLevel(tree) && !first { it.harbour >= kit.harbour }) return null
+        return need
     }
 }
 
@@ -120,6 +183,6 @@ class CareerPins private constructor(private val pins: Map<String, String>) {
             }.toMap(),
         )
 
-        private fun clean(career: String) = career.replace(',', '_').replace('=', '_')
+        internal fun clean(career: String) = career.replace(',', '_').replace('=', '_')
     }
 }

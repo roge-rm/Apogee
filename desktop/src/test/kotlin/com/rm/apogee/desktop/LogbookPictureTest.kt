@@ -116,6 +116,10 @@ class LogbookPictureTest {
             "places" to { LogbookScreen(full, allPlaces, onClose = {}, startTab = 1) },
             "bests" to { LogbookScreen(full, allPlaces, onClose = {}, startTab = 2) },
             "program" to { ProgramScreen(CareerState("me", insight = 10), emptyList(), "me", { null }, logbook = full, onClose = {}, startTab = 3) },
+            "tree" to { ProgramScreen(CareerState("me", insight = 10), emptyList(), "me", { null }, onClose = {}, startTab = 0) },
+            // All done, so there's nothing on the feats to pin.
+            "feats" to { ProgramScreen(CareerState("me", feats = com.rm.apogee.core.career.Feat.entries.associate { it.id to 2 }), emptyList(), "me", { null }, onClose = {}, startTab = 1) },
+            "program worlds" to { ProgramScreen(CareerState("me", insight = 10), emptyList(), "me", { null }, onClose = {}, startTab = 2) },
         )
         for ((name, content) in pages) {
             val scene = scene(1240, 1080, content)
@@ -129,7 +133,7 @@ class LogbookPictureTest {
             settle()
             val top = thumb()
             var lowest = top
-            repeat(90) {
+            repeat(130) {
                 lowest = maxOf(lowest, thumb())
                 scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyDown)); scene.sendKeyEvent(KeyEvent(Key.Tab, KeyEventType.KeyUp))
                 repeat(4) { now += 100_000_000L; scene.render(now) }

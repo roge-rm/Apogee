@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +35,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -47,7 +49,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import com.rm.apogee.game.BurnRow
 import com.rm.apogee.game.GameSession
+import com.rm.apogee.game.MapTool
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
@@ -93,6 +97,10 @@ fun BurnPanel(
     /** On the map, whether the path shown is one to plan burns on, or a course over the ground. */
     plannable: Boolean = true,
     selection: com.rm.apogee.game.MapSelection = com.rm.apogee.game.MapSelection(),
+    /** What a controller or keyboard has picked on the map, and the buttons that plan a burn and pick, with one in use. */
+    tool: MapTool? = null,
+    burnButton: String? = null,
+    pickButton: String? = null,
     /** On the map, under the rest where there's room. */
     under: @Composable () -> Unit = {},
 ) {
@@ -100,8 +108,17 @@ fun BurnPanel(
         if (mapMode) {
             window?.let { WindowChip(it) }
             when {
-                selection.selected != null || selection.choices.isNotEmpty() -> MapSelectionPanel(selection, actions)
-                burn != null -> BurnEditor(burn, actions, Modifier.weight(1f, fill = false), under)
+                selection.selected != null || selection.choices.isNotEmpty() -> MapSelectionPanel(selection, actions, tool)
+                burn != null -> BurnEditor(burn, actions, Modifier.weight(1f, fill = false), tool?.takeIf { it.open == MapTool.Open.BURN }, burnButton, under)
+                plannable && burnButton != null && pickButton != null -> Row(
+                    Modifier.clip(RoundedCornerShape(Dimens.CornerTight)).background(Color.Black.alpha(ApogeeAlpha.SCRIM)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for ((button, does) in listOf(burnButton to "Plan a burn", pickButton to "Pick")) {
+                        ButtonBadge(button)
+                        Text(does, style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.BODY))
+                    }
+                }
                 plannable -> Hint("Tap to select · choose an action")
                 else -> Hint("A dot a minute")
             }
@@ -157,9 +174,19 @@ private enum class BurnShape { TALL, BESIDE, WIDE }
  * below it, once it's folded if there's no room before.
  */
 @Composable
-private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modifier: Modifier = Modifier, under: @Composable () -> Unit = {}) {
+private fun BurnEditor(
+    burn: GameSession.BurnReadout,
+    actions: BurnActions,
+    modifier: Modifier = Modifier,
+    /** The line picked from a controller or keyboard, when one has the panel, and the button that takes it. */
+    tool: MapTool? = null,
+    burnButton: String? = null,
+    under: @Composable () -> Unit = {},
+) {
     // A tap folds it to its first line.
-    var open by remember { mutableStateOf(true) }
+    var unfolded by remember { mutableStateOf(true) }
+    val open = unfolded || tool != null
+    val on = tool?.row
     BoxWithConstraints(modifier, contentAlignment = Alignment.TopCenter) {
         // By the text's size alone, so a line coming or going under a slider doesn't move it.
         val scale = LocalDensity.current.fontScale
@@ -183,7 +210,7 @@ private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modi
         val slider = (maxWidth - (if (shape == BurnShape.TALL) 190.dp else if (shape == BurnShape.BESIDE) 285.dp else 440.dp) * scale).coerceIn(60.dp, 120.dp)
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Card(gap, heavy = true) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { open = !open }) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { unfolded = !unfolded }) {
                     Text("BURN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BURN_BLUE)
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -191,7 +218,8 @@ private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modi
                         style = TelemetryTextStyle, color = Color.White, maxLines = 1,
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelMedium, color = Color.White.alpha(ApogeeAlpha.SECONDARY))
+                    if (tool == null && burnButton != null) ButtonBadge(burnButton)
+                    else Text(if (open) "▴" else "▾", style = MaterialTheme.typography.labelMedium, color = Color.White.alpha(ApogeeAlpha.SECONDARY))
                 }
                 if (!open) return@Card
                 val scroll = rememberScrollState()
@@ -200,21 +228,21 @@ private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modi
                     scrolling = Modifier.verticalScrollbar(scroll).verticalScroll(scroll).padding(end = if (scrolls) 10.dp else 0.dp),
                     axes = {
                         Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                            Axis("PRO", ApogeeColors.Prograde, burn.burn.prograde, slider, { actions.onNudge(it, 0.0, 0.0) }, actions.onEdited)
-                            Axis("NRM", NORMAL_PURPLE, burn.burn.normal, slider, { actions.onNudge(0.0, it, 0.0) }, actions.onEdited)
-                            Axis("RAD", RADIAL_CYAN, burn.burn.radial, slider, { actions.onNudge(0.0, 0.0, it) }, actions.onEdited)
+                            Axis("PRO", ApogeeColors.Prograde, burn.burn.prograde, slider, { actions.onNudge(it, 0.0, 0.0) }, actions.onEdited, tool.takeIf { on == BurnRow.PRO })
+                            Axis("NRM", NORMAL_PURPLE, burn.burn.normal, slider, { actions.onNudge(0.0, it, 0.0) }, actions.onEdited, tool.takeIf { on == BurnRow.NRM })
+                            Axis("RAD", RADIAL_CYAN, burn.burn.radial, slider, { actions.onNudge(0.0, 0.0, it) }, actions.onEdited, tool.takeIf { on == BurnRow.RAD })
                         }
                     },
                     time = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.picked(on == BurnRow.TIME, beside = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("TIME", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SECONDARY), maxLines = 1)
                             val shift: @Composable (Double) -> Unit = { s ->
                                 SmallButton(if (s < 0) "−${(-s).roundToInt()}s" else "+${s.roundToInt()}s") { actions.onShift(s); actions.onEdited() }
                             }
-                            if (shape == BurnShape.WIDE) {
+                            StepOver(tool.takeIf { on == BurnRow.TIME }, { timeStep(it.timeStep) }) { if (shape == BurnShape.WIDE) {
                                 Column(verticalArrangement = Arrangement.spacedBy(gap)) { shift(-60.0); shift(60.0) }
                                 Column(verticalArrangement = Arrangement.spacedBy(gap)) { shift(-10.0); shift(10.0) }
-                            } else for (s in SHIFTS) shift(s)
+                            } else for (s in SHIFTS) shift(s) }
                         }
                     },
                     after = {
@@ -228,9 +256,9 @@ private fun BurnEditor(burn: GameSession.BurnReadout, actions: BurnActions, modi
                     },
                     actions = {
                         val buttons = @Composable { each: Modifier ->
-                            SmallButton("DELETE", ApogeeColors.Caution, each) { actions.onDelete() }
-                            if (burn.startsIn > 60.0) SmallButton("WARP TO", modifier = each) { actions.onWarpTo() }
-                            if (burn.canAuto) SmallButton(if (burn.auto) "AUTO ✓" else "AUTO", if (burn.auto) BURN_BLUE else Color.White, each) { actions.onAutoBurn(!burn.auto) }
+                            SmallButton("DELETE", ApogeeColors.Caution, each.picked(on == BurnRow.DELETE)) { actions.onDelete() }
+                            if (burn.canWarp) SmallButton("WARP TO", modifier = each.picked(on == BurnRow.WARP)) { actions.onWarpTo() }
+                            if (burn.canAuto) SmallButton(if (burn.auto) "AUTO ✓" else "AUTO", if (burn.auto) BURN_BLUE else Color.White, each.picked(on == BurnRow.AUTO)) { actions.onAutoBurn(!burn.auto) }
                         }
                         if (shape == BurnShape.TALL) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { buttons(Modifier) }
                         else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(gap)) { buttons(Modifier.fillMaxWidth()) }
@@ -294,17 +322,47 @@ private val SHIFTS = listOf(-60.0, -10.0, 10.0, 60.0)
 private val COLUMNS = 12.dp
 private val WIDE_BURN = 520.dp
 
-/** One axis of the burn: a spring-back rate slider and a nudge each way. */
+/**
+ * A line's [controls], or while it's picked in [tool] how much a press changes it, between the
+ * buttons that make that less or more. It takes the same room, so nothing moves.
+ */
 @Composable
-private fun Axis(label: String, colour: Color, value: Double, slider: Dp, onChange: (Double) -> Unit, onDone: () -> Unit) {
+private fun StepOver(tool: MapTool?, step: (MapTool) -> String, controls: @Composable () -> Unit) {
+    Box {
+        Row(
+            if (tool != null) Modifier.alpha(0f) else Modifier,
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) { controls() }
+        if (tool != null) Row(
+            Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { } },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        ) {
+            ButtonBadge(if (tool.byKeys) "Q" else "L1")
+            Text(step(tool), style = TelemetryTextStyle, color = Color.White, maxLines = 1, textAlign = TextAlign.Center, modifier = Modifier.widthIn(min = 64.dp))
+            ButtonBadge(if (tool.byKeys) "E" else "R1")
+        }
+    }
+}
+
+private fun timeStep(seconds: Double) = if (seconds >= 60.0) "${(seconds / 60.0).roundToInt()} min" else "${seconds.roundToInt()} s"
+private fun speedStep(speed: Double) = (if (speed < 1.0) "%.1f" else "%.0f").format(speed) + " m/s"
+
+/**
+ * One axis of the burn: a spring-back rate slider and a nudge each way. Picked in [tool], how much
+ * a press changes it instead.
+ */
+@Composable
+private fun Axis(label: String, colour: Color, value: Double, slider: Dp, onChange: (Double) -> Unit, onDone: () -> Unit, tool: MapTool? = null) {
     val scale = LocalDensity.current.fontScale
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(Modifier.picked(tool != null, beside = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1, modifier = Modifier.width(30.dp * scale))
-        SmallButton("−") { onChange(-1.0); onDone() }
-        RateSlider(colour, slider, onChange, onDone)
-        SmallButton("+") { onChange(1.0); onDone() }
+        StepOver(tool, { speedStep(it.speedStep) }) {
+            SmallButton("−") { onChange(-1.0); onDone() }
+            RateSlider(colour, slider, onChange, onDone)
+            SmallButton("+") { onChange(1.0); onDone() }
+        }
         Text(
-            "${if (value >= 0) "+" else "−"}${abs(value).roundToInt()}",
+            (if (value >= 0) "+" else "−") + if (tool != null && tool.speedStep < 1.0) "%.1f".format(abs(value)) else "${abs(value).roundToInt()}",
             style = TelemetryTextStyle, color = colour, maxLines = 1,
             modifier = Modifier.width(52.dp * scale),
         )
@@ -381,7 +439,7 @@ private fun BurnChip(burn: GameSession.BurnReadout, actions: BurnActions) {
             Box(Modifier.fillMaxHeight().fillMaxWidth(done.toFloat()).background(colour))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (burn.startsIn > 60.0) SmallButton("WARP TO") { actions.onWarpTo() }
+            if (burn.canWarp) SmallButton("WARP TO") { actions.onWarpTo() }
             if (burn.canAuto) SmallButton(if (burn.auto) "AUTO ✓" else "AUTO", if (burn.auto) BURN_BLUE else Color.White) { actions.onAutoBurn(!burn.auto) }
         }
     }

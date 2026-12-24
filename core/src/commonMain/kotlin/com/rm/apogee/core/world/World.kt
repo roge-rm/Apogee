@@ -608,6 +608,19 @@ class World(
 
     private val scratchBurn = Vec3()
 
+    /** Craft to stage at the end of this tick, in the order they were stepped. See [autoBurn]. */
+    private val stagesDue = ArrayList<Vessel>()
+
+    /**
+     * Fires the stages auto burns asked for this tick. Staging adds craft, which can't be done while
+     * they're being gone through, and the pieces have to start where the rest are.
+     */
+    private fun fireStagesDue() {
+        if (stagesDue.isEmpty()) return
+        for (i in stagesDue.indices) stagesDue[i].let { if (vesselsById[it.id] === it && it.control.autoBurn) stage(it) }
+        stagesDue.clear()
+    }
+
     /**
      * Flies [vessel]'s next burn: turns onto it, waits, burns full, eases off at the end and cuts.
      * Gives up, saying why, with nothing to burn with.
@@ -631,12 +644,14 @@ class World(
         control.sasMode = SasMode.BURN
         val left = burnRemaining(vessel, attractor, scratchAuto)
         val start = Burns.startOf(burn, vessel.burnDuration)
+        if (time < start) vessel.burnLead = burnTurn.lead(vessel, scratchAuto, rcs = true)
         if (vessel.burnVector.x.isNaN() || time < start || left < Burns.DONE) { control.throttle = 0.0; return }
-        var thrust = litThrust(vessel)
-        // Stage burnt out part way: move on to the next if it has an engine.
+        val thrust = litThrust(vessel)
+        // Stage burnt out part way: on to the next if it has an engine, at the end of the tick, when
+        // every craft has moved and none is being stepped.
         if (thrust <= 0.0 && nextStageLights(vessel)) {
-            stage(vessel)
-            thrust = litThrust(vessel)
+            stagesDue.add(vessel)
+            return
         }
         if (thrust <= 0.0) {
             control.throttle = 0.0
@@ -680,6 +695,8 @@ class World(
             vessel.landSink = 0.0
             vessel.landSpotChosen = false
             vessel.landSpotMoved = false
+            vessel.landGround = null
+            vessel.landToldTaken = false
             vessel.landStripSet = false
             vessel.landHeading = Double.NaN
             vessel.landOutbound = false
@@ -697,6 +714,7 @@ class World(
             // A plane picks a runway or clear strip to line up on.
             if (attractor.atmosphere != null && com.rm.apogee.core.craft.CraftKind.of(vessel.design, catalog) == com.rm.apogee.core.craft.CraftKind.PLANE) chooseStrip(vessel, attractor)
         }
+        if (!vessel.landToldTaken) takeToldSpot(vessel)
         // Air craft land the way they fly, not on their engines.
         airLanding(vessel, attractor, dt)?.let { outcome ->
             if (outcome == Landing.Outcome.LANDED) {
@@ -713,7 +731,15 @@ class World(
         landUp.setTo(body.position).normalizeInPlace()
         val vertical = landVelocity dot landUp
         landSide.setTo(landVelocity).addScaledInPlace(landUp, -vertical)
+        val g = attractor.gravityAt(body.position, landScratch).length
         if (vessel.touchingGround) {
+            // Once it has touched on a small moon it stops steering for its spot. Going back after a
+            // bounce takes minutes.
+            if (g < LIGHT_GRAVITY) {
+                vessel.landSpotChosen = true
+                vessel.landSpotMoved = false
+                vessel.landGround = null
+            }
             control.throttle = 0.0
             if (landVelocity.length < LANDED_SPEED) {
                 control.autoLand = false
@@ -721,7 +747,6 @@ class World(
             }
             return null
         }
-        val g = attractor.gravityAt(body.position, landScratch).length
         val thrust = litThrustHere(vessel, attractor)
         val most = thrust / body.mass
         if (thrust <= 0.0 || most < LAND_LEAST_TWR * g) {
@@ -736,33 +761,80 @@ class World(
         // Coast, nose into the fall, until stopping would take all the height left.
         if (!vessel.landBraking) {
             val stopping = speed * speed / (2.0 * (LAND_BRAKE_SHARE * most - g).coerceAtLeast(0.1))
-            if (vertical > 0.0 || height > stopping * LAND_MARGIN + LAND_FLARE) {
+            val falls = if (vertical > 0.0) 0.0 else maxOf(stopping, fallBraking(vessel, attractor, g, -vertical, landSide.length))
+            if (vertical > 0.0 || height > falls * LAND_MARGIN + LAND_FLARE) {
                 control.throttle = 0.0
                 return if (speed > 1.0) landDirection.setTo(landVelocity).negateInPlace().normalizeInPlace()
                     else landDirection.setTo(landUp)
             }
             vessel.landBraking = true
         }
-        if (!vessel.landSpotChosen) chooseSpot(vessel, attractor, ROCKET_SPOT_REACH)
         // Fast over the ground from orbit: full thrust against the motion, nose never below the
         // horizon, until the sideways speed is nearly gone.
-        if (landSide.length > LAND_SIDE_KILLED) {
+        if (landSide.length > sideKilled(g) && (g >= LIGHT_GRAVITY || height > LAND_SPOT_HOLD)) {
             landDirection.setTo(landVelocity).negateInPlace().normalizeInPlace()
-            val below = landDirection dot landUp
-            if (below < LAND_LEAST_RISE) landDirection.addScaledInPlace(landUp, LAND_LEAST_RISE - below).normalizeInPlace()
+            val rise = maxOf(LAND_LEAST_RISE, riseToClear(vessel, attractor, g, most, height, -vertical, landSide.length))
+            if ((landDirection dot landUp) < rise) {
+                landDirection.setTo(landSide).mulInPlace(-kotlin.math.sqrt(1.0 - rise * rise) / landSide.length).addScaledInPlace(landUp, rise)
+            }
             val facing = vessel.forward(scratchFacing) dot landDirection
-            control.throttle = if (facing > LAND_ALIGNED) 1.0 else 0.0
+            // On a small moon it's only a few m/s, so it eases off rather than overdo it.
+            control.throttle = if (facing <= LAND_ALIGNED) 0.0 else if (g < LIGHT_GRAVITY) (speed / most).coerceAtMost(1.0) else 1.0
             return landDirection
         }
+        // Picked once it knows where it's coming down, going slowly or with little height left.
+        if (!vessel.landSpotChosen && vessel.landTold == 0 && (landSide.length < LAND_SPOT_SLOW || height < LAND_SPOT_LAST)) chooseGround(vessel, attractor, g, most, height, -vertical)
+        seekGround(vessel, attractor)
         // Down no faster than it could still stop from, so it falls freely high up and spends no
         // propellant there. Eases to a metre a second at the ground.
         val canStop = kotlin.math.sqrt(2.0 * (LAND_BRAKE_SHARE * most - g).coerceAtLeast(0.5) * height.coerceAtLeast(0.0)) * LAND_CURVE
-        val want = -maxOf(LAND_TOUCHDOWN, minOf(canStop, LAND_TOUCHDOWN + height * LAND_PACE))
-        val lift = (g + LAND_GAIN * (want - vertical)).coerceAtLeast(0.0)
-        landDirection.setTo(landUp).mulInPlace(lift)
+        // How far it can lean and still come upright: more with more height, and its gimbals help, as
+        // the engine is lit to hold it up.
+        val agile = burnTurn.within(vessel, LAND_LEAN_TIME, rcs = true, throttle = (g / most).coerceAtMost(1.0), pressure = pressureAt(vessel, attractor))
+        val leanTime = (1.0 + height / LAND_LEAN_HEIGHT).coerceAtMost(LAND_LEAN_LONGER)
+        val mostLean = (agile * leanTime * leanTime).coerceIn(LAND_LEAST_LEAN, if (g >= LIGHT_GRAVITY) LAND_MOST_LEAN else if (height > LAND_SPOT_HOLD) LAND_LIGHT_LEAN else if (height < LAND_SPOT_STRAIGHT && !vessel.landSpotMoved) LAND_LOW_LEAN else LAND_MOST_LEAN)
+        val slow = agile < LAND_MOST_LEAN
+        // How hard leaning over takes off its drift while it's held up, m/s².
+        val across = LAND_SIDE_COUNTED * g * kotlin.math.tan(mostLean)
+        // More gently for a craft slow to turn, which would swing on past.
+        val sideGain = LAND_SIDE_GAIN * (agile / LAND_MOST_LEAN).coerceIn(if (g < LIGHT_GRAVITY) LAND_LEAST_GAIN else LAND_SLOW_GAIN, 1.0)
+        val spotGain = minOf(LAND_SPOT_GAIN, LAND_SPOT_SHARE * sideGain)
+        towardSpot(vessel, attractor, landDrift, across, spotGain, slow)
+        // On a small moon, once it's over its spot it stops steering for it and only takes its drift
+        // off. Swinging back and forth over it takes minutes.
+        if (g < LIGHT_GRAVITY && vessel.landSpotMoved && height < LAND_SPOT_HOLD && landToSpot.length < LAND_SPOT_NEAR * 1.5) vessel.landSpotMoved = false
+        val want = -minOf(maxOf(LAND_TOUCHDOWN, minOf(canStop, LAND_TOUCHDOWN + height * LAND_PACE)), sinkWhileAstray(vessel, g, height, -vertical, across, spotGain, slow || g < LIGHT_GRAVITY))
+        // Near the ground it keeps its engine lit, to steer by and so as not to drop from a hover.
+        val lift = (g + LAND_GAIN * (want - vertical)).coerceAtLeast(if (height < LAND_LIT_BELOW) LAND_KEPT_LIT * g else 0.0)
+        // Falling fast on purpose: engines into the fall, so the air doesn't turn it and it's ready
+        // to brake. A slow craft can't come round in the time that's left.
+        if (lift <= 0.0 && vertical < -LAND_FALLING) {
+            landDirection.setTo(landVelocity).negateInPlace().normalizeInPlace()
+            leanLimited(landDirection)
+            // One slow to turn holds itself with its gimbals once the air has it swinging.
+            val facing = vessel.forward(scratchFacing) dot landDirection
+            val holds = burnTurn.within(vessel, LAND_LEAN_TIME, rcs = true) < LAND_MOST_LEAN
+            control.throttle = if (holds && facing < LAND_SWINGING && facing > LAND_ALIGNED * 0.5) LAND_HOLDING_THROTTLE else 0.0
+            return landDirection
+        }
         // Take off its drift, less a gentle drift toward its chosen spot.
-        towardSpot(vessel, attractor, landScratch)
-        landScratch.subInPlace(landSide).mulInPlace(LAND_SIDE_GAIN)
+        landScratch.setTo(landDrift).subInPlace(landSide)
+        if (g < LIGHT_GRAVITY) {
+            // A crawl isn't worth leaning over for where it weighs so little.
+            val astray = landScratch.length
+            landScratch.mulInPlace(if (astray > LAND_CRAWL) 1.0 - LAND_CRAWL / astray else 0.0)
+        }
+        if (vertical < -LAND_FALLING) {
+            // Falling fast, straight against its motion does that too. Leaned over further, the air
+            // could tip it right over.
+            landDirection.setTo(landScratch).addScaledInPlace(landUp, -vertical).normalizeInPlace()
+            leanLimited(landDirection)
+            // Any push that's mostly up helps stop it, so it doesn't wait to line up.
+            control.throttle = if ((vessel.forward(scratchFacing) dot landUp) > LAND_UPRIGHT) (lift / ((landDirection dot landUp) * most)).coerceIn(0.0, 1.0) else 0.0
+            return landDirection
+        }
+        landDirection.setTo(landUp).mulInPlace(lift)
+        landScratch.mulInPlace(sideGain)
         val sideways = landScratch.length
         if (sideways > LAND_SIDE_SHARE * most) landScratch.mulInPlace(LAND_SIDE_SHARE * most / sideways)
         landDirection.addInPlace(landScratch)
@@ -772,15 +844,156 @@ class World(
         // Never lean far: tipped well over near the ground it can't recover in time. At the limit
         // it pushes up only as hard as the descent needs, since drift isn't worth climbing for.
         var push = need
-        val lean = kotlin.math.acos((landDirection dot landUp).coerceIn(-1.0, 1.0))
-        if (lean > LAND_MOST_LEAN) {
-            landScratch.setTo(landDirection).addScaledInPlace(landUp, -(landDirection dot landUp)).normalizeInPlace()
-            landDirection.setTo(landUp).mulInPlace(kotlin.math.cos(LAND_MOST_LEAN)).addScaledInPlace(landScratch, kotlin.math.sin(LAND_MOST_LEAN))
-            push = lift / kotlin.math.cos(LAND_MOST_LEAN)
+        val leanUp = kotlin.math.cos(mostLean)
+        if ((landDirection dot landUp) < leanUp) {
+            leanLimited(landDirection, leanUp)
+            push = lift / leanUp
         }
         val facing = vessel.forward(scratchFacing) dot landDirection
-        control.throttle = if (facing > LAND_ALIGNED) (push / most).coerceIn(0.0, 1.0) else 0.0
+        val nose = scratchFacing dot landUp
+        // Still coming round, any push that's mostly up helps slow the fall, and lets it steer.
+        control.throttle = if (facing > LAND_ALIGNED) (push / most).coerceIn(0.0, 1.0)
+            else if (nose > LAND_PUSHES_UP) (lift / (nose * most)).coerceIn(0.0, 1.0) else 0.0
+        // On a small moon one that needs its thrusters to turn comes round gently, as quick swings use
+        // up its monopropellant and it can't stay upright without.
+        if (g < LIGHT_GRAVITY && burnTurn.within(vessel, LAND_LEAN_TIME, rcs = false) < LAND_MOST_LEAN) leadNose(landDirection)
         return landDirection
+    }
+
+    /**
+     * The fastest [vessel] may come down, m/s, to have its drift off and be over its spot in time:
+     * what's left of its height over the seconds that takes, pushing across at [across] m/s². [drifts]
+     * counts its drift as well as its spot. +inf when neither needs it slower. It doesn't wait to get to its spot
+     * without propellant to spare, falling at [down] m/s.
+     */
+    private fun sinkWhileAstray(vessel: Vessel, g: Double, height: Double, down: Double, across: Double, gain: Double, drifts: Boolean): Double {
+        var seconds = 0.0
+        var above = 0.0
+        // Holding it up costs little on a small moon, and it's slow to get across there.
+        var least = if (g < LIGHT_GRAVITY) LAND_WAITING else LAND_TOUCHDOWN
+        if (vessel.landSpotMoved) {
+            val off = landToSpot.length
+            if (off > (if (gain < LAND_SPOT_GAIN * 0.5) LAND_SPOT_NEAR * 1.5 else LAND_SPOT_NEAR) && spareSpeed(vessel, g, height, down) > 0.0) {
+                val pace = spotPace(off, across, gain)
+                seconds = off / pace + pace / (2.0 * across)
+                above = if (gain < LAND_SPOT_GAIN * 0.5) LAND_SPOT_HOLD else LAND_SPOT_HOLD * 0.6
+                // Over a rise on the way, on a small moon.
+                if (g < LIGHT_GRAVITY) least = -LAND_SPOT_CLIMB
+            }
+        }
+        if (drifts) {
+            val drift = landScratch.setTo(landSide).subInPlace(landDrift).length
+            if (drift > LAND_SIDE_SOFT) {
+                seconds = maxOf(seconds, drift / across + LAND_LEAN_TIME)
+                least = minOf(least, LAND_WAITING)
+            }
+        }
+        if (seconds <= 0.0) return Double.POSITIVE_INFINITY
+        // Too low on the way, it climbs quicker than that, as the ground can rise faster.
+        return maxOf(least, (height - above) / (if (height < above) minOf(seconds, LAND_CLIMB_TIME) else seconds))
+    }
+
+    /**
+     * How far up [vessel]'s nose has to point while its sideways speed comes off, as a sine, to have
+     * height left at the end of it. 0 while braking straight against its motion leaves enough: only a
+     * craft low down or short of thrust has to spend some of its push on staying up.
+     */
+    private fun riseToClear(vessel: Vessel, attractor: CelestialBody, g: Double, most: Double, height: Double, down: Double, across: Double): Double {
+        val falls = fallBraking(vessel, attractor, g, down, across) * LAND_CLEAR_MARGIN + LAND_FLARE
+        val short = ((falls / height.coerceAtLeast(1.0) - 1.0) / LAND_CLEAR_BLEND).coerceIn(0.0, 1.0)
+        if (short <= 0.0) return 0.0
+        // Down only as fast as the height lasts until the sideways speed is gone.
+        val seconds = across / (LAND_CLEAR_SHARE * most)
+        val want = maxOf(height - LAND_FLARE, 0.0) / seconds
+        landScratch.setTo(vessel.body.linearVelocity).addScaledInPlace(landUp, -(vessel.body.linearVelocity dot landUp))
+        val pull = g - landScratch.lengthSq / vessel.body.position.length
+        return (short * (pull + LAND_CLEAR_GAIN * (down - want)) / most).coerceIn(0.0, LAND_CLEAR_RISE)
+    }
+
+    /** The sideways speed, m/s, [autoLand] brakes hard to get under with gravity [g]. */
+    private fun sideKilled(g: Double): Double = if (g < LIGHT_GRAVITY) LAND_SIDE_KILLED_LIGHT else LAND_SIDE_KILLED
+
+    /** [direction] brought to within [LAND_LEAD] of the nose, in [scratchFacing], if it's further off. */
+    private fun leadNose(direction: Vec3) {
+        val along = direction dot scratchFacing
+        if (along >= LAND_LEAD) return
+        direction.addScaledInPlace(scratchFacing, -along)
+        if (direction.lengthSq < 1e-9) return
+        direction.normalizeInPlace().mulInPlace(kotlin.math.sqrt(1.0 - LAND_LEAD * LAND_LEAD)).addScaledInPlace(scratchFacing, LAND_LEAD)
+    }
+
+    /** [direction] leaned back toward [landUp] if it's further over than [most], a cosine. */
+    private fun leanLimited(direction: Vec3, most: Double = LAND_LEAN_UP): Vec3 {
+        val rise = direction dot landUp
+        if (rise >= most) return direction
+        landScratch.setTo(direction).addScaledInPlace(landUp, -rise)
+        if (landScratch.lengthSq < 1e-12) return direction.setTo(landUp)
+        landScratch.normalizeInPlace()
+        return direction.setTo(landUp).mulInPlace(most).addScaledInPlace(landScratch, kotlin.math.sqrt(1.0 - most * most))
+    }
+
+    /**
+     * The height [vessel] loses if [autoLand] starts braking now, in metres, falling at [down] m/s
+     * and going [across] m/s over the ground: turning its engines onto its motion, then full thrust
+     * against it until it stops. Worked out in [LAND_STEPS] steps, each taking an even share of the
+     * speed left, since it gets lighter, its engines weaken as the air thickens and it goes on falling
+     * while the sideways speed comes off. +inf if it won't stop at all.
+     */
+    private fun fallBraking(vessel: Vessel, attractor: CelestialBody, g: Double, down: Double, across: Double): Double {
+        val body = vessel.body
+        var vacuum = 0.0
+        var thick = 0.0
+        var flow = 0.0
+        for (i in vessel.activeEngines()) {
+            val engine = vessel.defs[i].module<com.rm.apogee.core.part.Engine>() ?: continue
+            if (engine.solid || vessel.isBroken(i) || vessel.amountInGroupOf(i, engine.propellant) <= 0.0) continue
+            vacuum += engine.thrustVacuum
+            thick += engine.thrustSeaLevel
+            if (engine.ispVacuum > 0.0) flow += engine.thrustVacuum / (engine.ispVacuum * LAND_STANDARD_GRAVITY)
+        }
+        val radius = body.position.length
+        var altitude = attractor.altitudeOf(body.position)
+        // Going round the world holds some of its weight up.
+        landScratch.setTo(body.linearVelocity).addScaledInPlace(landUp, -(body.linearVelocity dot landUp))
+        val round = if (across > 1.0) landScratch.length / across else 0.0
+        var falling = down
+        var going = across
+        var lost = 0.0
+        landScratch.setTo(landVelocity).negateInPlace()
+        if ((vessel.forward(scratchFacing) dot landScratch) < LAND_ALIGNED * landScratch.length) {
+            val turn = burnTurn.seconds(vessel, landScratch, rcs = true).coerceAtMost(LAND_TURN_MOST)
+            lost = (falling + 0.5 * g * turn) * turn
+            falling += g * turn
+            altitude -= lost
+        }
+        var mass = body.mass
+        val dry = mass * LAND_LEAST_MASS
+        var slowing = 0.0
+        for (left in LAND_STEPS downTo 1) {
+            val speed = kotlin.math.hypot(falling, going)
+            if (falling <= LAND_TOUCHDOWN && going <= sideKilled(g)) return lost
+            val pressure = (attractor.atmosphere?.pressureRatioAt(altitude.coerceAtLeast(0.0)) ?: 0.0).coerceIn(0.0, 1.0)
+            val push = LAND_THRUST_SHARE * (vacuum + (thick - vacuum) * pressure) / mass
+            if (push <= 0.0) break
+            // As autoLand points it, never below the horizon.
+            val rise = maxOf(falling / speed, LAND_LEAST_RISE)
+            val swing = round * going
+            val from = radius - lost
+            val pull = attractor.gravitationalParameter / (from * from) - swing * swing / from
+            // What the speed comes off at, less the pull along the fall.
+            slowing = push - pull * falling / speed
+            val h = speed / (maxOf(slowing, push * LAND_LEAST_SLOWING) * left)
+            val fell = falling
+            falling += (pull - push * rise) * h
+            going = (going - push * kotlin.math.sqrt(1.0 - rise * rise) * h).coerceAtLeast(0.0)
+            val drop = maxOf(0.5 * (fell + falling), 0.0) * h
+            lost += drop
+            altitude -= drop
+            mass = (mass - flow * h).coerceAtLeast(dry)
+        }
+        // What's left of the fall comes off at the last step's rate.
+        if (falling <= LAND_TOUCHDOWN) return lost
+        return if (slowing > 0.0) lost + falling * falling / (2.0 * slowing) else Double.POSITIVE_INFINITY
     }
 
     /** Whether [vessel] lands on the air, as a plane, a rotorcraft or an airship, and not on its engines. */
@@ -818,6 +1031,133 @@ class World(
         vessel.landSpotMoved = true
         control.autopilotNote = "Landing somewhere clear"
     }
+
+    /**
+     * Starts looking for the ground rocket [vessel] comes down on: the nearest clear spot
+     * flat enough for it to stand on, or failing that the flattest. It looks as far as it can drift
+     * on its way down from [height], falling at [down] m/s, and hovering on a small share of its
+     * propellant, up to [ROCKET_SPOT_REACH].
+     */
+    private fun chooseGround(vessel: Vessel, attractor: CelestialBody, g: Double, most: Double, height: Double, down: Double) {
+        vessel.landSpotChosen = true
+        attractor.rotationAt(time, scratchRotation)
+        // From where its drift takes it while that comes off.
+        landScratch.setTo(vessel.body.position).addScaledInPlace(landSide, (landSide.length / (LAND_SPOT_LEAD_SHARE * g)).coerceAtMost(LAND_SPOT_LEAD))
+        attractor.toBodyFixed(landScratch, scratchRotation, landSpotFrom)
+        if (craftBelow(vessel) != null) return
+        val floats = vessel.defs.any { it.hasModule<com.rm.apogee.core.part.Buoyancy>() }
+        val falls = kotlin.math.sqrt(2.0 * height.coerceAtLeast(0.0) / (LAND_BRAKE_SHARE * most - g).coerceAtLeast(0.5)) / LAND_CURVE
+        val hover = (LAND_SPOT_SPEND * spareSpeed(vessel, g, height, down) / g).coerceAtLeast(0.0)
+        val seconds = minOf(falls + hover, LAND_SPOT_LONGEST)
+        // On a small moon, no further than it can speed up and stop again in that time, leaning as far
+        // as it may low down.
+        val agile = burnTurn.within(vessel, LAND_LEAN_TIME, rcs = true, throttle = (g / most).coerceAtMost(1.0), pressure = pressureAt(vessel, attractor))
+        val across = LAND_SIDE_COUNTED * g * kotlin.math.tan(agile.coerceIn(LAND_LEAST_LEAN, LAND_MOST_LEAN))
+        val reach = minOf(LAND_SPOT_DRIFT * seconds, if (g < LIGHT_GRAVITY) 0.5 * across * seconds * seconds else ROCKET_SPOT_REACH, ROCKET_SPOT_REACH)
+        val stance = stance(vessel, attractor.surfaceGravity)
+        val feet = landFootReach + if (burnTurn.within(vessel, LAND_LEAN_TIME, rcs = true) < LAND_MOST_LEAN) LAND_FOOT_MARGIN * 3.0 else LAND_FOOT_MARGIN
+        val ground = ClearGround()
+        ground.gather(attractor, landSpotFrom, reach, felledScatter, vesselsById.values, vessel, scratchRotation)
+        ground.startLevel(landSpotFrom, vessel.contactRadius + LAND_SPOT_MARGIN, feet, stance, reach, floats)
+        vessel.landGround = ground
+        vessel.control.keepPoint.setTo(landSpotFrom)
+    }
+
+    /** What [vessel]'s pilot is told of its auto land's spot: a [ServerMessage.CraftSystems.landSpot]. */
+    private fun landSpotOf(vessel: Vessel): Int = when {
+        !vessel.control.autoLand || !vessel.landStarted -> 0
+        !vessel.landSpotChosen || vessel.landGround != null -> ServerMessage.CraftSystems.SPOT_LOOKING
+        vessel.landSpotMoved -> ServerMessage.CraftSystems.SPOT_HELD
+        else -> ServerMessage.CraftSystems.SPOT_NONE
+    }
+
+    /**
+     * Has replica [vessel] make for the spot the server says it picked, or wait while the server is
+     * looking. Told nothing, by an older server, it picks its own.
+     */
+    private fun takeToldSpot(vessel: Vessel) {
+        vessel.landToldTaken = true
+        val told = vessel.landTold
+        if (told == 0) return
+        vessel.landGround = null
+        vessel.landSpotChosen = told != ServerMessage.CraftSystems.SPOT_LOOKING
+        vessel.landSpotMoved = told == ServerMessage.CraftSystems.SPOT_HELD
+        if (vessel.landSpotChosen) vessel.control.keepPoint.setTo(vessel.landToldPoint)
+    }
+
+    /** Carries on [vessel]'s search from [chooseGround], a few spots a tick, and has it hold to the one it finds. */
+    private fun seekGround(vessel: Vessel, attractor: CelestialBody) {
+        val ground = vessel.landGround ?: return
+        if (!ground.seekLevel(attractor, LAND_SPOT_SAMPLES)) return
+        vessel.landGround = null
+        val control = vessel.control
+        if (!ground.foundLevel) {
+            control.autopilotNote = "Nowhere clear near: landing here"
+            return
+        }
+        // Held to even when it's right below, or it lands off it.
+        val from = control.keepPoint.length
+        control.keepPoint.setTo(ground.level).mulInPlace(from)
+        vessel.landSpotMoved = true
+        if (ground.level.distanceTo(ground.levelFrom) * attractor.radius > LAND_SPOT_MOVED) control.autopilotNote = "Landing somewhere clear"
+    }
+
+    /** [speedLeft] less what [vessel] needs to stop from [height] m up, falling at [down] m/s, and some in hand, m/s. */
+    private fun spareSpeed(vessel: Vessel, g: Double, height: Double, down: Double): Double =
+        speedLeft(vessel) - LAND_SPOT_KEPT * kotlin.math.sqrt(down * down + 2.0 * g * height.coerceAtLeast(0.0))
+
+    /** The speed [vessel]'s first lit engine can still take off or put on with the propellant it can reach, m/s. */
+    private fun speedLeft(vessel: Vessel): Double {
+        for (i in vessel.activeEngines()) {
+            val engine = vessel.defs[i].module<com.rm.apogee.core.part.Engine>() ?: continue
+            if (engine.solid || vessel.isBroken(i)) continue
+            return vessel.amountInGroupOf(i, engine.propellant) * engine.propellant.densityPerUnit * engine.ispVacuum * LAND_STANDARD_GRAVITY / vessel.body.mass
+        }
+        return 0.0
+    }
+
+    /**
+     * The steepest ground, rise over run, [vessel] is set down on: a share of what would tip it over
+     * its feet, standing on its tail under gravity [g], less as its legs give under it. Its feet are its
+     * unbroken legs, or whatever is lowest. Leaves how far out they are in [landFootReach].
+     */
+    private fun stance(vessel: Vessel, g: Double): Double {
+        val parts = vessel.design.parts
+        val legs = vessel.defs.indices.any { vessel.defs[it].hasModule<LandingLeg>() && !vessel.isBroken(it) }
+        var low = Double.POSITIVE_INFINITY
+        for (i in parts.indices) if (standsOn(vessel, i, legs)) low = minOf(low, parts[i].position.y - vessel.defs[i].boundsHalfExtents.y)
+        vessel.centerOfMass(landOffset)
+        var arm = Double.POSITIVE_INFINITY
+        landFootReach = 0.0
+        for (k in 0 until STANCE_WAYS) {
+            val a = k * 2.0 * Math.PI / STANCE_WAYS
+            var out = 0.0
+            for (i in parts.indices) {
+                if (!standsOn(vessel, i, legs) || parts[i].position.y - vessel.defs[i].boundsHalfExtents.y > low + STANCE_LEVEL) continue
+                val half = if (legs) 0.0 else minOf(vessel.defs[i].boundsHalfExtents.x, vessel.defs[i].boundsHalfExtents.z)
+                out = maxOf(out, (parts[i].position.x - landOffset.x) * kotlin.math.cos(a) + (parts[i].position.z - landOffset.z) * kotlin.math.sin(a) + half)
+            }
+            arm = minOf(arm, out)
+            landFootReach = maxOf(landFootReach, out)
+        }
+        val high = (landOffset.y - low).coerceAtLeast(0.1)
+        // How hard its legs' springs hold it upright, end over end, against its own weight tipping it.
+        var stiff = 0.0
+        if (legs) for (i in parts.indices) if (standsOn(vessel, i, true)) {
+            val x = parts[i].position.x - landOffset.x
+            stiff += (vessel.defs[i].module<LandingLeg>()?.springRate ?: 0.0) * x * x
+        }
+        val give = if (legs) (1.0 - vessel.body.mass * g * high / stiff.coerceAtLeast(1.0)).coerceIn(0.0, 1.0) else 1.0
+        return STANCE_SHARE * arm / high * give
+    }
+
+    private fun standsOn(vessel: Vessel, part: Int, legs: Boolean): Boolean =
+        !vessel.isBroken(part) && (!legs || vessel.defs[part].hasModule<LandingLeg>())
+
+    private var landFootReach = 0.0
+
+    private fun pressureAt(vessel: Vessel, attractor: CelestialBody): Double =
+        (attractor.atmosphere?.pressureRatioAt(attractor.altitudeOf(vessel.body.position)) ?: 0.0).coerceIn(0.0, 1.0)
 
     private val clearGround = ClearGround()
 
@@ -908,22 +1248,35 @@ class World(
     private val landSpotFrom = Vec3()
     private val landSpotAt = Vec3()
 
+    /** The drift [towardSpot] wants, and how far off level the spot is, in metres. */
+    private val landDrift = Vec3()
+    private val landToSpot = Vec3()
+
     /**
      * The level drift velocity toward [vessel]'s landing spot, into [out]: faster the further off,
-     * up to a few metres a second. Zero if it hasn't picked one.
+     * up to what it can stop from pushing across at [across] m/s². Eased off near the ground, from
+     * higher for one [slow] to turn. Zero if it hasn't picked one.
      */
-    private fun towardSpot(vessel: Vessel, attractor: CelestialBody, out: Vec3): Vec3 {
+    private fun towardSpot(vessel: Vessel, attractor: CelestialBody, out: Vec3, across: Double, gain: Double, slow: Boolean): Vec3 {
         out.setZero()
+        landToSpot.setZero()
         if (!vessel.landSpotMoved) return out
+        // None near the ground, where it has to come down straight or it tips over. Before [out] is
+        // filled, as it can be the scratch this uses.
+        val straight = if (slow) LAND_SPOT_STRAIGHT else LAND_SPOT_STRAIGHT * 0.5
+        val share = ((clearance(vessel, attractor) - straight) / straight).coerceIn(0.0, 1.0)
         attractor.rotationAt(time, scratchRotation).rotate(vessel.control.keepPoint, out)
         out.subInPlace(vessel.body.position)
         landUp.setTo(vessel.body.position).normalizeInPlace()
-        out.addScaledInPlace(landUp, -(out dot landUp)).mulInPlace(LAND_SPOT_GAIN)
-        if (out.length > LAND_SPOT_DRIFT) out.mulInPlace(LAND_SPOT_DRIFT / out.length)
-        // None near the ground, where it has to come down straight or it tips over.
-        out.mulInPlace(((clearance(vessel, attractor) - LAND_SPOT_STRAIGHT) / LAND_SPOT_STRAIGHT).coerceIn(0.0, 1.0))
-        return out
+        landToSpot.setTo(out.addScaledInPlace(landUp, -(out dot landUp)))
+        val off = out.length
+        if (off < 1e-6) return out.setZero()
+        return out.mulInPlace(share * spotPace(off, across, gain) / off)
     }
+
+    /** How fast to drift toward a spot [off] metres off, [gain] a metre, able to push across at [across] m/s². */
+    private fun spotPace(off: Double, across: Double, gain: Double): Double =
+        minOf(LAND_SPOT_DRIFT, gain * off, kotlin.math.sqrt(1.5 * across * off))
 
     /**
      * Another craft straight under [vessel], within a couple of hundred metres, whose deck it would
@@ -1233,7 +1586,7 @@ class World(
             val wonders = Wonders.byBody[attractor.id] ?: continue
             val terrain = attractor.terrain ?: continue
             val depth = if (attractor.ocean != null) depthOf(vessel) else 0.0
-            attractor.rotationAt(time, scratchRotation)
+            attractor.rotationAt(clockOf(vessel), scratchRotation)
             val here = attractor.toBodyFixed(vessel.body.position, scratchRotation, scratchWonder).normalizeInPlace()
             // How high over the ground, for the ones on land.
             val over = if (depth > 0.0) Double.MAX_VALUE else attractor.altitudeOf(vessel.body.position) - terrain.elevation(here)
@@ -1993,6 +2346,10 @@ class World(
         val mergedDefs = merged.parts.map { catalog.require(it.partId) }
         // Whatever is timed on the other, onto the keeper's clock.
         val joinShift = clockOf(keeper) - clockOf(absorbed)
+        if (keeper.anchored && restsOnWorld(keeper)) {
+            program?.dockedDown(this, absorbed, keeper)
+            if (logging) logbooks.dockedDown(this, absorbed, keeper)
+        }
         keeper.absorb(merged, mergedDefs, absorbed)
 
         keeper.body.position.setTo(combinedCentre)
@@ -3464,7 +3821,7 @@ class World(
             // Struck by lightning: no assist for a few seconds, as with no charge.
             val live = vessel.powered && !vessel.stunned(time)
             if (live && vessel.control.sasEnabled) forces.assistFigures(vessel, attractor, time)
-            if (live) stabilityAssist.update(vessel, dt, landing ?: if (cruising) null else holdDirection(vessel, attractor))
+            if (live) stabilityAssist.update(vessel, dt, landing ?: if (cruising) null else holdDirection(vessel, attractor), onEngines = landing != null)
             else stabilityAssist.idle(vessel)
             raiseGearAfterTakeoff(vessel, attractor)
             updatePose(vessel, dt)
@@ -3662,6 +4019,7 @@ class World(
                 pendingDestruction.clear()
             }
             time += dt
+            fireStagesDue()
             return
         }
 
@@ -3701,6 +4059,7 @@ class World(
         watchCareer(look = tick % com.rm.apogee.core.career.Program.LOOK_TICKS == 0L)
         tick++
         time += dt
+        fireStagesDue()
     }
 
     /**
@@ -4009,7 +4368,8 @@ class World(
             return
         }
         val still = report.anchored && !flooded(vessel, attractorFor(vessel)) || floatingStill(vessel) || aloftStill(vessel)
-        if (vessel.noteStillness(still, SLEEP_SETTLE_TICKS)) {
+        val settled = vessel.noteStillness(still, SLEEP_SETTLE_TICKS)
+        if (restingLightly(vessel, report.hadContact) || settled) {
             // The pose is at the end of the tick, so pin it to the ground as it is then.
             val attractor = attractorFor(vessel)
             attractor.rotationAt(tickEnd, scratchRotation)
@@ -4022,6 +4382,27 @@ class World(
             if (!report.anchored && ocean != null && !vessel.touchingGround && vessel.buoyed) settleAfloat(vessel, attractor)
         }
     }
+
+    /**
+     * Whether [vessel] is at rest on a small moon. Its gravity there is so weak that friction can't
+     * stop the contacts' own jitter in a tick, and it leaves the ground for a few at a time, so it
+     * goes by how little it has moved in [LIGHT_REST_TICKS]. Anything falling, sliding, tipping or
+     * bouncing freely goes much further than [LIGHT_REST_REACH] in that time.
+     */
+    private fun restingLightly(vessel: Vessel, touching: Boolean): Boolean {
+        val attractor = attractorFor(vessel)
+        if (attractor.surfaceGravity > LIGHT_GRAVITY) return false
+        val control = vessel.control
+        val on = !vessel.burning && !vessel.walking && !shaken(vessel, attractor) &&
+            control.pitch == 0.0 && control.yaw == 0.0 && control.roll == 0.0
+        attractor.rotationAt(tickEnd, scratchRotation)
+        attractor.toBodyFixed(vessel.body.position, scratchRotation, scratchLinger)
+        scratchLingerTurn.setTo(scratchRotation).conjugateInPlace().mulInPlace(vessel.body.orientation)
+        return vessel.lingers(on, touching, scratchLinger, scratchLingerTurn, LIGHT_REST_REACH, LIGHT_REST_TICKS, LIGHT_REST_GAP)
+    }
+
+    private val scratchLinger = Vec3()
+    private val scratchLingerTurn = Quat()
 
     /**
      * Notes how [vessel] lies in the sea now (its centre [Vessel.draft] metres from the surface,
@@ -4081,8 +4462,13 @@ class World(
         attractor.rotationAt(tickEnd, scratchFloodRotation)
         attractor.toBodyFixed(vessel.body.position, scratchFloodRotation, scratchFloodPoint).normalizeInPlace()
         quakes.shake(scratchFloodPoint, tickEnd, scratchShake, null)
-        return quakes.level() > QUAKE_WAKE
+        return quakes.level() > quakeWake(vessel, attractor)
     }
+
+    /** The shaking that wakes [vessel], m/s^2: what counts for a feat with someone flying it, else what could shift it. */
+    private fun quakeWake(vessel: Vessel, attractor: CelestialBody): Double =
+        (if (flown(vessel)) com.rm.apogee.core.career.Program.QUAKE_LEAST / 100.0 else QUAKE_SHIFTS) *
+            attractor.gravitationalParameter / vessel.body.position.lengthSq
 
     private val scratchShake = Vec3()
     private val scratchFloodRotation = Quat()
@@ -4392,6 +4778,7 @@ class World(
             hasKeeper = hasKeeper(vessel),
             keeping = vessel.control.keeping,
             keepPoint = vessel.control.keepPoint.copy(),
+            landSpot = landSpotOf(vessel),
             ballonet = vessel.ballonet.toFloat(),
             lift = liftShare(vessel).toFloat(),
             canRight = canRight(vessel),
@@ -5009,6 +5396,9 @@ class World(
         }
     }
 
+    /** Whether someone is at [vessel]'s controls now. */
+    internal fun flown(vessel: Vessel): Boolean = humanPilots?.contains(vessel.id.raw) ?: true
+
     /** Physics sleep describes rest; attendance describes who is still flying a craft. */
     private fun attended(vessel: Vessel): Boolean {
         val pilots = humanPilots ?: return true
@@ -5199,7 +5589,7 @@ class World(
             if (!quakes.due(time, FLOOD_LOOK)) continue
             attractor.rotationAt(time, scratchFloodRotation)
             attractor.toBodyFixed(vessel.body.position, scratchFloodRotation, scratchFloodPoint).normalizeInPlace()
-            val until = quakes.shakeIn(scratchFloodPoint, time, FLOOD_LOOK, QUAKE_WAKE)
+            val until = quakes.shakeIn(scratchFloodPoint, time, FLOOD_LOOK, quakeWake(vessel, attractor))
             if (until.isInfinite()) continue
             if (until < FLOOD_WARN) return PHYSICS_WARP
             var allowed = PHYSICS_WARP
@@ -5282,9 +5672,12 @@ class World(
         if (vessel.burning && vessel.activeEngines().isNotEmpty()) return PHYSICS_WARP
         // Auto landing: rails would skip where it has to brake.
         if (vessel.control.autoLand) return PHYSICS_WARP
-        // An autopilot burn is coming up: real time for the turn onto it.
+        // An autopilot burn is coming up: physics for as long as it takes to turn onto it, then real
+        // time. The microsecond is so a rails slice that ends right there counts.
         if (vessel.control.autoBurn) vessel.plannedBurns.firstOrNull()?.let {
-            if (time >= Burns.startOf(it, vessel.burnDuration) - Burns.WINDOW) return 1.0
+            val until = Burns.startOf(it, vessel.burnDuration) - time - 1e-6
+            if (until <= Burns.WINDOW) return 1.0
+            if (until <= burnHold(vessel)) return PHYSICS_WARP
         }
         val attractor = attractorFor(vessel)
         val position = vessel.body.position
@@ -5305,6 +5698,38 @@ class World(
         return allowed
     }
 
+    /** Seconds before its auto burn [vessel] stays off rails: to turn onto it, and while it's still turning. */
+    private fun burnHold(vessel: Vessel): Double =
+        if (vessel.body.angularVelocity.length > BurnTurn.TURNING) BurnTurn.MOST else vessel.burnLead
+
+    /**
+     * Seconds the rails can go before a craft with an auto burn coming up may have to leave them, or
+     * +inf with none. Brings each one's [Vessel.burnLead] up to date once it's near.
+     */
+    private fun burnGap(): Double {
+        var gap = Double.POSITIVE_INFINITY
+        for (vessel in vesselsById.values) {
+            if (!vessel.control.autoBurn || vessel.dormant || !inScope(vessel) || !attended(vessel)) continue
+            val burn = vessel.plannedBurns.firstOrNull() ?: continue
+            val until = Burns.startOf(burn, vessel.burnDuration) - time
+            if (until > BurnTurn.MOST + 1e-3) { gap = minOf(gap, until - BurnTurn.MOST); continue }
+            burnRemaining(vessel, attractorFor(vessel), scratchBurn)
+            vessel.burnLead = burnTurn.lead(vessel, scratchBurn, rcs = true)
+            gap = minOf(gap, until - burnHold(vessel))
+        }
+        return gap.coerceAtLeast(1e-3)
+    }
+
+    private val burnTurn = BurnTurn()
+
+    /** How long before [burn] warp should stop for [vessel] to turn onto it, in seconds. See [BurnTurn]. */
+    fun burnLead(vessel: Vessel, burn: PlannedBurn): Double {
+        val toward = Vec3()
+        if (vessel.plannedBurns.firstOrNull() == burn) burnRemaining(vessel, out = toward)
+        else Burns.vectorOf(burn, orbitAbout(vessel, attractorFor(vessel)), toward)
+        return BurnTurn().lead(vessel, toward, rcs = vessel.control.rcsEnabled || vessel.control.autoBurn)
+    }
+
     /**
      * Moves the world on by [seconds] on rails: awake craft along their orbits, still turning,
      * sleeping ones with the ground. Goes in slices of at most [RAILS_STEP], checking after each,
@@ -5315,10 +5740,11 @@ class World(
         // Never past where a warp was asked to stop.
         val seconds = if (warpUntil.isNaN()) seconds else minOf(seconds, (warpUntil - time).coerceAtLeast(0.0))
         while (seconds - done > 1e-9) {
+            val burnGap = burnGap()
             val allowed = maxWarp()
             if (allowed <= PHYSICS_WARP) break
             // Longer slices only where the fastest warps are allowed; on a conic they're as exact.
-            val h = minOf(railsSlice(allowed), seconds - done)
+            val h = minOf(railsSlice(allowed), seconds - done, burnGap)
             tickEnd = time + h
             val physics = LinkedHashSet<Long>()
             for (vessel in vesselsById.values) {
@@ -5403,6 +5829,12 @@ class World(
     fun clockOf(vessel: Vessel): Double =
         if (scope?.contains(vessel.id.raw) == true) time else bubbles[vessel.id.raw]?.time ?: time
 
+    /** The world's own time while [advanceBubble] has [time] on a bubble's. */
+    private var timeOutside = 0.0
+
+    /** The day to write down for something [vessel] did at [at] on its clock: the world's own, in a bubble. */
+    fun dateFor(vessel: Vessel, at: Double): Double = if (vessel.id.raw !in bubbles) at else if (scope == null) time else timeOutside
+
     /** Puts [members] in a bubble of their own, starting at the world's time, owned by player [owner]. */
     fun openBubble(members: Collection<Vessel>, owner: String): Bubble {
         val bubble = members.firstNotNullOfOrNull { bubbles[it.id.raw] }
@@ -5447,11 +5879,13 @@ class World(
         val members = membersOf(bubble)
         if (members.isEmpty()) return
         val hostTime = time
+        timeOutside = time
         val hostEnd = tickEnd
         val hostTick = tick
-        val before = vesselsById.keys.toHashSet()
+        val firstNew = nextVesselId
         time = bubble.time
-        scope = members.mapTo(HashSet()) { it.id.raw }
+        val inside = members.mapTo(HashSet()) { it.id.raw }
+        scope = inside
         val heldUntil = warpUntil
         warpUntil = bubble.until
         try {
@@ -5462,7 +5896,12 @@ class World(
                 advanceOnRails(dt * rate)
             } else if (rate > 0.0) {
                 repeat(rate.coerceAtMost(PHYSICS_WARP).toInt().coerceAtLeast(1)) {
-                    if (bubble.until.isNaN() || time < bubble.until - 1e-6) step(dt)
+                    if (bubble.until.isNaN() || time < bubble.until - 1e-6) {
+                        val newInStep = nextVesselId
+                        step(dt)
+                        // Pieces that come off go on through the rest of its steps with it.
+                        for (id in newInStep until nextVesselId) if (VesselId(id) in vesselsById) inside.add(id)
+                    }
                 }
             }
         } finally {
@@ -5473,7 +5912,7 @@ class World(
             tickEnd = hostEnd
             tick = hostTick
         }
-        for (id in vesselsById.keys) if (id !in before) bubbles[id.raw] = bubble
+        for (id in firstNew until nextVesselId) if (VesselId(id) in vesselsById) bubbles[id] = bubble
         bubbles.keys.retainAll { VesselId(it) in vesselsById }
     }
 
@@ -6289,9 +6728,10 @@ class World(
     fun depthOf(vessel: Vessel): Double {
         val attractor = attractorFor(vessel)
         val ocean = attractor.ocean ?: return 0.0
-        attractor.rotationAt(time, scratchRotation)
+        val now = clockOf(vessel)
+        attractor.rotationAt(now, scratchRotation)
         attractor.toBodyFixed(vessel.body.position, scratchRotation, scratchSea)
-        return ocean.surfaceHeight(scratchSea, time) - attractor.altitudeOf(vessel.body.position)
+        return ocean.surfaceHeight(scratchSea, now) - attractor.altitudeOf(vessel.body.position)
     }
 
     /**
@@ -6907,10 +7347,33 @@ class World(
     fun recoverable(vessel: Vessel): Boolean {
         if (vessel.referenceBodyId != SolarSystem.HOMEWORLD_ID) return false
         val attractor = attractorFor(vessel)
+        if (!restsOnWorld(vessel)) return false
         if (vessel.anchored || vessel.dormant) return true
         if (!vessel.touchingGround && !vessel.afloat) return false
         attractor.surfaceVelocityAt(vessel.body.position, scratchCrew).subInPlace(vessel.body.linearVelocity)
         return scratchCrew.length < RECOVER_SPEED
+    }
+
+    /**
+     * Whether [vessel] is on its world's ground, on its sea, or on the deck of a craft that is.
+     * Asleep or founded in the air it isn't, and nor is anything parked on it. [decks] is how many
+     * to look down through.
+     */
+    fun restsOnWorld(vessel: Vessel, decks: Int = 4): Boolean {
+        if (vessel.afloat || vessel.buoyed) return true
+        val attractor = attractorFor(vessel)
+        val up = vessel.body.position.normalized()
+        val ground = attractor.solidRadiusInBodyFrame(attractor.toBodyFixed(vessel.body.position, attractor.rotationAt(clockOf(vessel))).normalizeInPlace())
+        if (vessel.body.position.length - lowestExtentAlong(vessel, up) - ground < STANDS_WITHIN) return true
+        if (!vessel.touchingGround) return false
+        // A craft loaded asleep doesn't know its deck, so any base in the sky it's up against is it.
+        val deck = vessel.standingOn?.takeIf { vesselsById[it.id] === it }
+            ?: vessel.ridingOn?.let { vesselsById[it] }
+            ?: vesselsById.values.firstOrNull {
+                it !== vessel && it.anchored && it.referenceBodyId == vessel.referenceBodyId &&
+                    it.body.position.distanceTo(vessel.body.position) < it.contactRadius + vessel.contactRadius
+            }
+        return deck == null || (decks > 0 && restsOnWorld(deck, decks - 1))
     }
 
     private val scratchCrew = Vec3()
@@ -7012,6 +7475,9 @@ class World(
         private const val LAND_SIDE_SHARE = 0.5
         /** It brakes hard against its motion until sideways speed is under this, in m/s. */
         private const val LAND_SIDE_KILLED = 25.0
+
+        /** The same on a small moon, where leaning over takes it off so slowly. */
+        private const val LAND_SIDE_KILLED_LIGHT = 2.0
         /**
          * Braking hard, the nose stays at least this far above the horizon (sine of about 6
          * degrees).
@@ -7019,6 +7485,77 @@ class World(
         private const val LAND_LEAST_RISE = 0.1
         /** While braking, it leans no further than this off upright, in radians. */
         private val LAND_MOST_LEAN = Math.toRadians(30.0)
+        private val LAND_LEAN_UP = kotlin.math.cos(LAND_MOST_LEAN)
+
+        /** Near the ground, no further than it can turn in this many seconds either, but always at least this far. */
+        private const val LAND_LEAN_TIME = 3.0
+        private val LAND_LEAST_LEAN = Math.toRadians(6.0)
+
+        /** That grows with height, by as much again each this many metres, up to this many times. */
+        private const val LAND_LEAN_HEIGHT = 100.0
+        private const val LAND_LEAN_LONGER = 2.0
+
+        /**
+         * A slow craft drifting faster than [LAND_SIDE_SOFT] m/s comes down only as fast as leaves time
+         * to take that off, counting on [LAND_SIDE_COUNTED] of its lean, and no slower than [LAND_WAITING] m/s.
+         */
+        private const val LAND_SIDE_SOFT = 0.5
+        private const val LAND_SIDE_COUNTED = 0.6
+        private const val LAND_WAITING = 0.2
+
+        /** How far ahead of its nose a craft coming round gently is steered (as a cosine): 5 degrees. */
+        private val LAND_LEAD = kotlin.math.cos(Math.toRadians(5.0))
+
+        /** The drift, m/s, it puts up with on a small moon. */
+        private const val LAND_CRAWL = 0.1
+
+        /** The most it leans high over a small moon, where that pushes it across so little. */
+        private val LAND_LIGHT_LEAN = Math.toRadians(55.0)
+
+        /** The most it leans there close to the ground, with nowhere left to get to. */
+        private val LAND_LOW_LEAN = Math.toRadians(10.0)
+
+        /** The least it pushes up near the ground, as a share of gravity. */
+        private const val LAND_KEPT_LIT = 0.4
+        const val LAND_LIT_BELOW = 400.0
+
+        /** The least of [LAND_SIDE_GAIN] a slow craft keeps. */
+        private const val LAND_SLOW_GAIN = 0.15
+
+        /** The least of [LAND_SIDE_GAIN] such a craft keeps on a small moon, where leaning pushes it so little. */
+        private const val LAND_LEAST_GAIN = 0.4
+
+        /** Falling freely, one that slow opens its throttle this far once it's more than this off its way. */
+        private val LAND_SWINGING = kotlin.math.cos(Math.toRadians(8.0))
+        private const val LAND_HOLDING_THROTTLE = 0.15
+
+        /** Falling faster than this, m/s, it keeps its engines into the fall, and brakes on any push within [LAND_UPRIGHT] of up. */
+        private const val LAND_FALLING = 50.0
+        private val LAND_UPRIGHT = kotlin.math.cos(Math.toRadians(40.0))
+
+        /** Off where it should point, it still pushes if its nose is within this of up. */
+        private val LAND_PUSHES_UP = kotlin.math.cos(Math.toRadians(60.0))
+
+        /** For [fallBraking]: the share of full thrust counted on, the steps it takes, the least share of the thrust it's taken to slow at in one, and the longest turn. */
+        private const val LAND_THRUST_SHARE = 0.95
+        private const val LAND_STEPS = 32
+        private const val LAND_LEAST_SLOWING = 0.05
+        private const val LAND_TURN_MOST = 60.0
+
+        /**
+         * For [riseToClear]: the height kept in hand and how far short it blends in over, the share
+         * of the engine counted on for the sideways speed, how hard too fast a fall is pushed
+         * against, per second, and the most it noses up.
+         */
+        private const val LAND_CLEAR_MARGIN = 1.1
+        private const val LAND_CLEAR_BLEND = 0.1
+        private const val LAND_CLEAR_SHARE = 0.8
+        private const val LAND_CLEAR_GAIN = 0.2
+        private const val LAND_CLEAR_RISE = 0.9
+
+        /** The lightest it's taken to get, as a share of its mass now. */
+        private const val LAND_LEAST_MASS = 0.2
+        private const val LAND_STANDARD_GRAVITY = 9.80665
         /** The engine is only lit within 25 degrees of where it should point (as a cosine). */
         private val LAND_ALIGNED = kotlin.math.cos(Math.toRadians(25.0))
 
@@ -7170,7 +7707,47 @@ class World(
          * rockets.
          */
         const val HOVER_SPOT_REACH = 300.0
-        const val ROCKET_SPOT_REACH = 120.0
+        const val ROCKET_SPOT_REACH = 300.0
+
+        /**
+         * A rocket picks its spot once its drift is under [LAND_SPOT_SLOW] m/s or it's under
+         * [LAND_SPOT_LAST] m up, from where it'll be once that's off: up to [LAND_SPOT_LEAD] s on, pushing
+         * across at half [LAND_SPOT_LEAD_SHARE] of gravity. It spends up to
+         * [LAND_SPOT_SPEND] of its spare speed getting there, keeping [LAND_SPOT_KEPT] times what stopping takes.
+         */
+        const val LAND_SPOT_SLOW = 10.0
+        const val LAND_SPOT_LAST = 200.0
+        const val LAND_SPOT_LEAD = 8.0
+        const val LAND_SPOT_LEAD_SHARE = 1.8
+        const val LAND_SPOT_KEPT = 1.5
+        const val LAND_SPOT_SPEND = 0.03
+
+        /** The longest it plans to take, in seconds, as holding itself steady uses up monopropellant. */
+        const val LAND_SPOT_LONGEST = 40.0
+
+        /** How many points of ground a rocket samples a tick while it's looking. */
+        const val LAND_SPOT_SAMPLES = 130
+
+        /**
+         * Until it's this near over its spot, in metres, or half as far again if it's slow to turn, it comes down only as fast as gets it there
+         * [LAND_SPOT_HOLD] m up, less if it turns quickly.
+         */
+        const val LAND_SPOT_NEAR = 2.5
+        const val LAND_SPOT_HOLD = 60.0
+
+        /** How fast it may climb on the way there, in m/s, on a small moon. */
+        const val LAND_SPOT_CLIMB = 2.0
+
+        /** How quickly it makes up height it's short of, in seconds. */
+        const val LAND_CLIMB_TIME = 15.0
+
+        /** For [stance]: the share of the slope that would tip it, the ways round it's tried, and how level its feet are, in metres. */
+        private const val STANCE_SHARE = 0.5
+        private const val STANCE_WAYS = 8
+        private const val STANCE_LEVEL = 0.3
+
+        /** Room for it to come down off its spot, past its feet, in metres. Three times that for one slow to turn. */
+        private const val LAND_FOOT_MARGIN = 1.0
 
         /** Room kept round a craft's own reach on the spot it picks, in metres. */
         const val LAND_SPOT_MARGIN = 2.0
@@ -7179,14 +7756,17 @@ class World(
         const val LAND_SPOT_MOVED = 5.0
 
         /**
-         * Below this, in metres, a rocket comes straight down, easing off its drift from twice as
-         * high.
+         * Below this, in metres, one slow to turn comes straight down, easing off its drift from twice
+         * as high. The rest do from half as high.
          */
-        const val LAND_SPOT_STRAIGHT = 30.0
+        const val LAND_SPOT_STRAIGHT = 25.0
 
         /** Drift toward the landing spot, m/s per metre off it, and the most in m/s. */
         const val LAND_SPOT_GAIN = 0.25
-        const val LAND_SPOT_DRIFT = 6.0
+
+        /** And no more than this share of how hard it takes off drift, or it swings past. */
+        private const val LAND_SPOT_SHARE = 0.4
+        const val LAND_SPOT_DRIFT = 12.0
 
         /** A plane lands on the runway from no further off than this, in metres from its middle. */
         const val RUNWAY_REACH = 15_000.0
@@ -7299,8 +7879,8 @@ class World(
         /** Warp is held down for quakes due within this many seconds, as for floods. */
         private const val FLOOD_LOOK = com.rm.apogee.core.weather.Tsunamis.FLOOD_LOOK
 
-        /** Shaking this hard, m/s^2, wakes a craft parked on the ground. */
-        private const val QUAKE_WAKE = 0.3
+        /** Shaking this hard, as a share of the world's gravity, can shift a tall craft standing on the ground. */
+        private const val QUAKE_SHIFTS = 0.1
 
         /** Ticks between telling the seas where the founded bases are. */
         const val CALM_BASES_EVERY = 60L
@@ -7317,6 +7897,9 @@ class World(
         const val RESET_REASON = "reset to its launch site"
         /** How slow, in m/s, a landed or floating craft must be for its crew to walk away. */
         const val RECOVER_SPEED = 1.0
+
+        /** Its lowest point nearer the ground under it than this, in metres, a craft at rest stands on it. */
+        private const val STANDS_WITHIN = 10.0
 
         /** How high above its body a scanner can read the ground below, in metres. */
         const val READING_HEIGHT = 10_000.0
@@ -7556,6 +8139,14 @@ class World(
          * once and a craft creeping down a slope isn't frozen halfway.
          */
         private const val SLEEP_SETTLE_TICKS = 120
+
+        /** Below this surface gravity, m/s², a craft also sleeps by [restingLightly]. */
+        private const val LIGHT_GRAVITY = 1.0
+
+        /** How far it may shift, m, over how many ticks, and how many in a row it may be off the ground. */
+        private const val LIGHT_REST_REACH = 0.04
+        private const val LIGHT_REST_TICKS = 300
+        private const val LIGHT_REST_GAP = 30
 
         /**
          * Speed in m/s, of the hull or its turning ends, below which a floating craft is moored:

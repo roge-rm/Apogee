@@ -69,7 +69,7 @@ class QuakeShakingTest {
     @Test
     fun `a lander rides out a small quake`() {
         val design = StockCraft.prospector(catalog)
-        val r = ride(design, 3.0, 6.5, 3_000.0, 40.0)
+        val r = ride(design, 3.0, 6.8, 3_000.0, 40.0)
         assertTrue("shaken: stress ${r.worstStress}", r.worstStress > 0.01)
         assertTrue(r.alive)
         assertEquals(design.parts.size, r.parts)
@@ -106,5 +106,46 @@ class QuakeShakingTest {
         assertTrue("held only near it: ${physicsFrom - quake}", physicsFrom - quake > -60.0 && physicsFrom - quake < 6.0)
         assertTrue("woke: $wokeAt", wokeAt > 0.0 && wokeAt < 15.0)
         assertTrue(world.vessel(lander.id) != null)
+    }
+
+    /** A rocket asleep on Luna through shaking of about a tenth of its gravity: how hard it shook, in %, whether it woke, and its world. */
+    private fun moonquake(flown: Boolean, km: Double): Triple<Double, Boolean, World> {
+        val world = World.default(catalog)
+        world.weatherConfig = WeatherConfig(intensity = WeatherIntensity.EXTREME)
+        world.program = com.rm.apogee.core.career.Program()
+        val luna = world.system.body("luna")
+        val site = World.launchSites.first { it.id == "luna-mare" }
+        val up = SolarSystem.surfaceDirection(site.latitude, site.longitude)
+        val quakes = world.quakesFor(luna)!!
+        // Far off, so nothing else shakes it first.
+        quakes.force(up, 1e9, 5.0)
+        val rocket = world.spawnOnSurface(StockCraft.prospector(catalog), site, legsOut = true)
+        world.assignOwner(rocket, "p1"); world.seatCrew(rocket)
+        repeat((5.0 / dt).toInt()) { world.step(dt) }
+        if (!rocket.dormant) rocket.sleep(luna.rotationAt(world.time))
+        world.setHumanPilots(if (flown) setOf(rocket.id.raw) else emptySet())
+        val along = Vec3.unitY().crossInPlace(up).normalizeInPlace()
+        quakes.force(up.copy().addScaledInPlace(along, km * 1_000.0 / luna.radius).normalizeInPlace(), world.time + 1.0, 5.5, 500.0)
+        var worst = 0.0
+        var woke = false
+        repeat((60.0 / dt).toInt()) {
+            quakes.shake(luna.toBodyFixed(rocket.body.position, luna.rotationAt(world.time)).normalizeInPlace(), world.time, Vec3())
+            worst = maxOf(worst, quakes.level() / luna.surfaceGravity * 100.0)
+            world.step(dt)
+            if (!rocket.dormant) woke = true
+        }
+        println("moonquake $km km off, flown $flown: $worst % of g, woke $woke, ${world.program!!.careerOf("p1").feats}")
+        return Triple(worst, woke, world)
+    }
+
+    @Test
+    fun `a flown rocket asleep on Luna wakes for shaking that counts for Stand Fast, and a parked one sleeps on`() {
+        val standFast = com.rm.apogee.core.career.Feat.STAND_FAST.id
+        val (worst, woke, world) = moonquake(flown = true, km = 1.2)
+        assertTrue("$worst", worst > com.rm.apogee.core.career.Program.QUAKE_LEAST && worst < 10.0)
+        assertTrue(woke)
+        assertTrue(standFast in world.program!!.careerOf("p1").feats)
+        assertEquals("nobody flying", false, moonquake(flown = false, km = 1.2).second)
+        assertEquals("too weak to count", false, moonquake(flown = true, km = 6.0).second)
     }
 }

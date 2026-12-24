@@ -1,5 +1,7 @@
 package com.rm.apogee.input
 
+import com.rm.apogee.game.MapKey
+
 /** The keyboard in flight, on the desktop and in a browser: which key does what once, by the browser's key codes. */
 object FlightKeys {
     private val flying = mapOf(
@@ -7,7 +9,9 @@ object FlightKeys {
         "KeyZ" to PadAction.THROTTLE_FULL,
         "KeyX" to PadAction.THROTTLE_CUT,
         "KeyM" to PadAction.MAP,
+        "KeyP" to PadAction.MAP_BURN,
         "KeyC" to PadAction.CAMERA_MODE,
+        "KeyO" to PadAction.NAV_FRAME,
         "KeyV" to PadAction.STEERING,
         "KeyT" to PadAction.SAS,
         "KeyR" to PadAction.RCS,
@@ -33,12 +37,26 @@ object FlightKeys {
         "KeyG" to PadAction.GRAB,
     )
 
+    /** What a key does while the map's burn tool is open. */
+    fun mapKey(code: String): MapKey? = when (code) {
+        "KeyW", "ArrowUp" -> MapKey.UP
+        "KeyS", "ArrowDown" -> MapKey.DOWN
+        "KeyA", "ArrowLeft" -> MapKey.LEFT
+        "KeyD", "ArrowRight" -> MapKey.RIGHT
+        "KeyQ" -> MapKey.PREVIOUS
+        "KeyE" -> MapKey.NEXT
+        "Enter", "NumpadEnter" -> MapKey.DO
+        "Escape" -> MapKey.BACK
+        else -> null
+    }
+
     fun action(code: String, onFoot: Boolean): PadAction? = (if (onFoot) this.onFoot else flying)[code]
 
     /** The key for [action] in a craft, as it's marked on a keyboard, or null for none. */
     fun label(action: PadAction): String? = when (action) {
         PadAction.THROTTLE_UP -> "Shift"
         PadAction.THROTTLE_DOWN -> "Ctrl"
+        PadAction.MAP_PICK -> "Enter"
         else -> flying.entries.firstOrNull { it.value == action }?.key?.removePrefix("Key")?.removePrefix("Digit")
     }
 

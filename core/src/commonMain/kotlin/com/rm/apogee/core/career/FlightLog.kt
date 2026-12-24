@@ -89,6 +89,28 @@ data class FlightLog(
      * Meeting one of them again before then is no rendezvous.
      */
     var partedFrom: List<Long> = emptyList(),
+    /** Distance driven faster than [Program.ROAD_FAST], and sailed over deep sea, in metres. */
+    var drivenFast: Double = 0.0,
+    var deepSailed: Double = 0.0,
+    /** Everyone aboard while bad weather or a quake was hitting it, by crew id. */
+    var hitCrew: List<Long> = emptyList(),
+    /** Seconds flown in hail, and the strongest hurricane wind since it last touched down, in m/s. */
+    var hailSeconds: Double = 0.0,
+    var stormWind: Double = 0.0,
+    /** Distance driven in a dust storm, in metres. */
+    var dustDriven: Double = 0.0,
+    /**
+     * A quake it's standing through: the worst shaking in % of the world's gravity (0 for none, -1
+     * once it has fallen or broken), when it last shook, and its parts and broken parts when it hit.
+     */
+    var quakeWorst: Double = 0.0,
+    var quakeAt: Double = -1.0,
+    var quakeParts: Int = 0,
+    var quakeBroken: Int = 0,
+    /** The highest tsunami passing under it, in metres, 0 for none, or -1 once it has capsized or lost someone to it. */
+    var waveWorst: Double = 0.0,
+    /** Which distances the feats asked for when it started. Below [RULES] is a log from before they got shorter. */
+    var rules: Int = 0,
     /** Logs of other players' craft docked into this one, by owner, for when they undock. */
     var guests: MutableMap<String, FlightLog> = LinkedHashMap(),
 ) {
@@ -97,6 +119,49 @@ data class FlightLog(
         landedOn = ArrayList(landedOn), hoverSpot = hoverSpot.copy(),
         guests = guests.mapValuesTo(LinkedHashMap()) { it.value.duplicate() },
     )
+
+    /** Whether a quake or a tsunami is still being counted. */
+    val riding: Boolean get() = quakeWorst != 0.0 || waveWorst > 0.0
+
+    /** Forgets who was aboard once nothing they went through is left to count. */
+    fun clearHitCrew() {
+        if (hailSeconds == 0.0 && stormWind == 0.0 && dustDriven == 0.0 && !riding) hitCrew = emptyList()
+    }
+
+    /** Forgets what the weather and quakes have done to it. */
+    fun clearHits() {
+        hitCrew = emptyList()
+        hailSeconds = 0.0
+        stormWind = 0.0
+        dustDriven = 0.0
+        quakeWorst = 0.0
+        waveWorst = 0.0
+    }
+
+    /** Moves its times on by [shift] seconds, as its craft goes onto another clock. */
+    fun retime(shift: Double) {
+        if (lookedAt >= 0.0) lookedAt += shift
+        if (hoverSince >= 0.0) hoverSince += shift
+        if (wetAt >= 0.0) wetAt += shift
+        if (quakeAt >= 0.0) quakeAt += shift
+        for (guest in guests.values) guest.retime(shift)
+    }
+
+    /**
+     * Brings a log from before the distances got shorter under the first medal of each, so none is
+     * earned without going further. [home] is whether it's on Terra.
+     */
+    fun renew(home: Boolean) {
+        if (rules < RULES) {
+            driven = minOf(driven, KEPT * if (home) Program.ROAD_TRIP else Program.OFF_WORLD_DRIVE)
+            flown = minOf(flown, KEPT * Program.LONG_HAUL)
+            sailed = minOf(sailed, KEPT * Program.SEAWORTHY)
+            underSail = minOf(underSail, KEPT * Program.UNDER_SAIL)
+            floated = minOf(floated, KEPT * Program.LONG_FLOAT)
+            rules = RULES
+        }
+        for (guest in guests.values) guest.renew(home)
+    }
 
     /** Adds what [other], the log of a craft of the same owner that joined this one, has done. */
     fun merge(other: FlightLog) {
@@ -121,11 +186,22 @@ data class FlightLog(
         driven = 0.0
         sailed = 0.0
         underSail = 0.0
+        drivenFast = 0.0
+        deepSailed = 0.0
+        floated = 0.0
+        clearHits()
         fromRunway = onRunway
         airApoapsis = -1.0
         airThrust = false
         flybyBody = ""
         refuelledAway = false
         for (guest in guests.values) guest.relaunch(mass, fromHome)
+    }
+
+    companion object {
+        const val RULES = 1
+
+        /** How much of a first medal's distance an older log keeps. */
+        private const val KEPT = 0.9
     }
 }
