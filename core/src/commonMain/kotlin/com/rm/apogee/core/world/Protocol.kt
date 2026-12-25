@@ -793,7 +793,7 @@ object Protocol {
      * This build's release number, the same as in versionCode in app/build.gradle.kts, for telling
      * which side is older when the protocol is the same. DiscoveredServerTest checks they match.
      */
-    const val RELEASE = 13
+    const val RELEASE = 14
 
     /**
      * Goes up whenever the network format changes in a way older builds can't read. Checked in the
