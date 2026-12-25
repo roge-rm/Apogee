@@ -51,6 +51,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.pale
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.format
 
@@ -83,7 +84,7 @@ fun RoundStageButton(
             drawCircle(ApogeeColors.Accent.alpha(0.88f))
             // A thin dark edge, to stand out from pale ground.
             val edge = 1.5.dp.toPx()
-            drawCircle(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), (this.size.minDimension - edge) / 2f, style = Stroke(edge))
+            drawCircle(Color.Black.alpha(0.6f), (this.size.minDimension - edge) / 2f, style = Stroke(edge))
             if (hold > 0f) {
                 val top = this.size.height * (1f - hold.coerceIn(0f, 1f))
                 clipRect(top = top) { drawCircle(Color.White.alpha(0.55f)) }
@@ -127,30 +128,29 @@ fun StageTab(
     Box(modifier) {
         Row(
             Modifier
-                .clip(RoundedCornerShape(Dimens.CornerTight))
-                .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+                .seeThrough(RoundedCornerShape(Dimens.CornerTight))
                 .clickable(onClick = onToggle)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(if (next.current) "NOW" else "S${next.index}", style = ChipText, color = ApogeeColors.Accent)
+            OutlinedText(if (next.current) "NOW" else "S${next.index}", style = ChipText, fontWeight = FontWeight.Bold, color = ApogeeColors.Accent.pale(0.65f))
             Spacer(Modifier.width(5.dp))
-            Text(
+            OutlinedText(
                 next.contents,
                 style = ChipText,
-                color = Color.White.alpha(ApogeeAlpha.SECONDARY),
+                color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false).widthIn(max = 90.dp),
             )
             if (waiting.size > 1) {
                 Spacer(Modifier.width(5.dp))
-                Text("+${waiting.size - 1}", style = ChipText, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
+                OutlinedText("+${waiting.size - 1}", style = ChipText, color = Color.White)
             }
-            Icon(
+            OutlinedIcon(
                 if (expanded) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
                 contentDescription = "All stages",
-                tint = Color.White.alpha(ApogeeAlpha.SUBTITLE),
+                tint = Color.White,
                 modifier = Modifier.size(14.dp),
             )
         }

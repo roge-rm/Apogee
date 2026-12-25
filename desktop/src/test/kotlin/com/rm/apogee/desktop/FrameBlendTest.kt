@@ -6,10 +6,12 @@ import com.rm.apogee.core.part.MeshSpec
 import com.rm.apogee.render.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.experimental.categories.Category
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11C.*
 
 /** Drawn between two frames, what flies with the camera stays where the latest frame has it on screen. */
+@Category(RunAlone::class)
 class FrameBlendTest {
     private val speed = 1_200.0
     private val craft = Vec3(6.02e5, 0.0, 0.0)

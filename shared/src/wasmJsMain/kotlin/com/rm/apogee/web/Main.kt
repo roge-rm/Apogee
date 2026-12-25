@@ -439,7 +439,7 @@ private class WebHost(private val canvas: HTMLCanvasElement, override val settin
             hadGamepad = true
             app.controllerName = parts.getOrNull(2)
         }
-        if (app.padMode() != com.rm.apogee.input.PadMode.FLIGHT) menus.update(gamepad, time) else menus.idle(gamepad)
+        if (app.padMode() != com.rm.apogee.input.PadMode.FLIGHT) menus.update(gamepad, time, app.pad::forMenus) else menus.idle(gamepad)
     }
 
     private val menus = com.rm.apogee.input.MenuPad(::screensKey)

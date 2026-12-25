@@ -13,13 +13,17 @@ class MenuPad(private val send: (key: String, shift: Boolean) -> Boolean) {
     private var wasA = false
     private var wasB = false
 
-    /** Works the screens from [pad], at [timeMillis] on any steady clock. */
-    fun update(pad: PadState, timeMillis: Double) {
+    /**
+     * Works the screens from [pad], at [timeMillis] on any steady clock, with the buttons that are
+     * [mine]. See [PadInput.forMenus].
+     */
+    fun update(pad: PadState, timeMillis: Double, mine: (PadButton) -> Boolean = { true }) {
+        fun down(button: PadButton) = pad[button] > 0.5f && mine(button)
         val way = when {
-            pad[PadButton.UP] > 0.5f || pad.leftY < -STICK_STEP -> PadButton.UP
-            pad[PadButton.DOWN] > 0.5f || pad.leftY > STICK_STEP -> PadButton.DOWN
-            pad[PadButton.LEFT] > 0.5f || pad.leftX < -STICK_STEP -> PadButton.LEFT
-            pad[PadButton.RIGHT] > 0.5f || pad.leftX > STICK_STEP -> PadButton.RIGHT
+            down(PadButton.UP) || pad.leftY < -STICK_STEP -> PadButton.UP
+            down(PadButton.DOWN) || pad.leftY > STICK_STEP -> PadButton.DOWN
+            down(PadButton.LEFT) || pad.leftX < -STICK_STEP -> PadButton.LEFT
+            down(PadButton.RIGHT) || pad.leftX > STICK_STEP -> PadButton.RIGHT
             else -> null
         }
         if (way == null) {
@@ -32,8 +36,8 @@ class MenuPad(private val send: (key: String, shift: Boolean) -> Boolean) {
             nextStep = timeMillis + REPEAT_MS
             step(way)
         }
-        val a = pad[PadButton.A] > 0.5f
-        val b = pad[PadButton.B] > 0.5f
+        val a = down(PadButton.A)
+        val b = down(PadButton.B)
         if (a && !wasA) send("Enter", false)
         if (b && !wasB) send("Escape", false)
         wasA = a

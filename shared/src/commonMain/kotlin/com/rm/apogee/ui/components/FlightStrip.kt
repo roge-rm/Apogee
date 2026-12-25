@@ -34,6 +34,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.pale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.format
@@ -177,8 +178,7 @@ fun FlightStrip(
     Column(modifier, horizontalAlignment = Alignment.End) {
         Row(
             Modifier
-                .clip(RoundedCornerShape(Dimens.CornerSmall))
-                .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+                .seeThrough(RoundedCornerShape(Dimens.CornerSmall))
                 .clickable(onClick = onToggle)
                 .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -194,10 +194,10 @@ fun FlightStrip(
                     }
                 }
             }
-            Icon(
+            OutlinedIcon(
                 if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                 contentDescription = if (open) "Fewer readouts" else "All readouts",
-                tint = Color.White.alpha(ApogeeAlpha.SECONDARY),
+                tint = Color.White,
                 modifier = Modifier.padding(start = 4.dp).size(18.dp),
             )
         }
@@ -217,7 +217,7 @@ private fun AirGauge(depth: Float) {
     Box(
         Modifier.size(width = 6.dp, height = 26.dp)
             .clip(RoundedCornerShape(3.dp))
-            .background(Color.White.alpha(0.15f)),
+            .background(Color.Black.alpha(TROUGH)),
         contentAlignment = Alignment.BottomCenter,
     ) {
         Box(Modifier.fillMaxWidth().fillMaxHeight(depth.coerceIn(0f, 1f)).background(AIR_COLOUR))
@@ -254,8 +254,8 @@ private val STRIP_ENDS = 50.dp
 @Composable
 private fun Cell(field: StripField) {
     Column(horizontalAlignment = Alignment.End) {
-        Text(field.label, style = LabelText, color = Color.White.alpha(ApogeeAlpha.SUBTITLE), maxLines = 1)
-        Text(field.value, style = TelemetryTextStyle, color = field.colour, maxLines = 1)
+        OutlinedText(field.label, style = LabelText, color = Color.White, maxLines = 1)
+        OutlinedText(field.value, style = TelemetryTextStyle, color = field.colour.pale(), maxLines = 1)
     }
 }
 

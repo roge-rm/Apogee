@@ -1,6 +1,7 @@
 package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -24,8 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.offset
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
+import com.rm.apogee.ui.theme.SeeThrough
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -63,13 +65,15 @@ fun AttitudeStick(
         onChange(0f, 0f)
     }
 
+    val hidden = LocalControlsHidden.current
+    LaunchedEffect(hidden) { if (hidden && knob != Offset.Zero) release() }
+
     Box(
         modifier = modifier
             .size(size)
             .onSizeChanged { extentPx = it.width.toFloat().coerceAtLeast(1f) }
-            .clip(CircleShape)
-            .background(Color.White.alpha(ApogeeAlpha.FILL_FAINT).overDark(STICK_BACKING))
-            .pointerInput(Unit) {
+            .seeThrough(CircleShape, backing = SeeThrough.LARGE)
+            .pointerInput(hidden) {
                 detectDragGestures(
                     onDragStart = { apply(it) },
                     onDragEnd = { release() },
@@ -99,7 +103,8 @@ fun AttitudeStick(
                 }
                 .size(knobSize)
                 .clip(CircleShape)
-                .background(ApogeeColors.Accent.alpha(0.85f)),
+                .background(ApogeeColors.Accent.alpha(0.85f))
+                .border(1.5.dp, Color.Black.alpha(SeeThrough.DARK_EDGE), CircleShape),
         )
     }
 }
@@ -115,15 +120,13 @@ fun HoldButton(
     size: Dp = 44.dp,
 ) {
     var held by remember { mutableStateOf(false) }
+    val hidden = LocalControlsHidden.current
+    LaunchedEffect(hidden) { if (hidden && held) { held = false; onHold(false) } }
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(
-                (if (held) ApogeeColors.Accent.alpha(0.5f)
-                else Color.White.alpha(ApogeeAlpha.CONTROL_FILL)).overDark()
-            )
-            .pointerInput(Unit) {
+            .seeThrough(CircleShape, if (held) ApogeeColors.Accent else Color.Unspecified)
+            .pointerInput(hidden) {
                 awaitEachGesture {
                     awaitFirstDown()
                     held = true
@@ -138,13 +141,10 @@ fun HoldButton(
             },
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        androidx.compose.material3.Text(
+        OutlinedText(
             label,
             style = androidx.compose.material3.MaterialTheme.typography.titleMedium,
-            color = Color.White.alpha(ApogeeAlpha.SECONDARY),
+            color = Color.White,
         )
     }
 }
-
-/** The stick is big, so it hides less of the view than the buttons do. */
-private const val STICK_BACKING = 0.36f

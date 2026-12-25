@@ -1,7 +1,6 @@
 package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.drawText
 import androidx.compose.foundation.layout.padding
@@ -22,6 +21,7 @@ import com.rm.apogee.core.math.Vec3
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.alpha
+import com.rm.apogee.ui.theme.pale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -106,17 +106,17 @@ fun NavBall(
             com.rm.apogee.core.world.NavFrame.TARGET -> TARGET
             else -> ApogeeColors.Data
         }
-        androidx.compose.material3.Text(
+        OutlinedText(
             frame.label + if (frameManual) "" else " \u00b7",
             style = TAG_STYLE,
-            color = tagColour.alpha(if (frameManual) 1f else 0.75f),
+            color = if (frameManual) tagColour.pale() else tagColour,
             modifier = Modifier
                 // In the corner, clear of the compass letters.
                 .align(androidx.compose.ui.Alignment.BottomEnd)
                 .padding(end = 0.dp, bottom = 0.dp)
                 .then(if (onCycleFrame != null) Modifier.clickable(onClick = onCycleFrame) else Modifier)
                 .padding(horizontal = 6.dp, vertical = 3.dp)
-                .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
+                .seeThrough(androidx.compose.foundation.shape.RoundedCornerShape(4.dp))
                 .padding(horizontal = 4.dp, vertical = 1.dp),
         )
     }
@@ -262,6 +262,7 @@ private fun appendRimArc(
 private fun DrawScope.drawHorizon(centre: Offset, radius: Float, horizon: List<Vec3>) {
     strokeCircle(centre, radius, horizon, HORIZON_LINE, HORIZON_STROKE)
     // The ball's own outline.
+    drawCircle(TICK_EDGE, radius, centre, style = RIM_STROKE)
     drawCircle(OUTLINE, radius, centre, style = OUTLINE_STROKE)
 }
 
@@ -449,11 +450,16 @@ private fun DrawScope.drawCompass(
         val p = project(centre, radius, d) ?: continue
         val cardinal = k % 3 == 0
         val tick = radius * (if (cardinal) 0.07f else 0.04f)
+        drawLine(TICK_EDGE, p + Offset(0f, -tick), p + Offset(0f, tick), strokeWidth = if (cardinal) 5f else 3.5f)
         drawLine(HORIZON_LINE, p + Offset(0f, -tick), p + Offset(0f, tick), strokeWidth = if (cardinal) 2f else 1.2f)
         if (cardinal) {
             val label = CARDINALS[k / 3]
             val layout = measurer.measure(label, if (k == 0) NORTH_STYLE else CARDINAL_STYLE)
-            drawText(layout, topLeft = p + Offset(-layout.size.width / 2f, -tick - layout.size.height))
+            // Outlined, since at the rim they're out over the world.
+            val at = p + Offset(-layout.size.width / 2f, -tick - layout.size.height)
+            outline(layout, at)
+            // Android keeps the outline's stroke on the layout's paint unless it's told to fill.
+            drawText(layout, topLeft = at, drawStyle = androidx.compose.ui.graphics.drawscope.Fill)
         }
     }
 }
@@ -484,6 +490,8 @@ private val AIR = Color(0xFFFFE08A)
 
 private val HORIZON_STROKE = Stroke(2.5f)
 private val LADDER_STROKE = Stroke(1f)
+private val RIM_STROKE = Stroke(4f)
+private val TICK_EDGE = Color.Black.alpha(0.5f)
 private val OUTLINE_STROKE = Stroke(1.5f)
 private val OUTLINE = Color.White.alpha(ApogeeAlpha.BORDER)
 private val CARDINALS = arrayOf("N", "E", "S", "W")

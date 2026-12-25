@@ -57,7 +57,7 @@ class Gamepads(private val app: ApogeeApp) {
         SwingUtilities.invokeLater {
             app.pad.update(pad)
             if (app.controllerName != padName) app.controllerName = padName
-            if (app.padMode() != PadMode.FLIGHT) menus.update(pad, time) else menus.idle(pad)
+            if (app.padMode() != PadMode.FLIGHT) menus.update(pad, time, app.pad::forMenus) else menus.idle(pad)
         }
     }
 

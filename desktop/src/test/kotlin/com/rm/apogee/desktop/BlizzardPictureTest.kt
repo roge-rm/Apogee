@@ -104,19 +104,14 @@ class BlizzardPictureTest {
         return scene
     }
 
-    private fun cloudsOf(scene: CloudScene, camera: Vec3, time: Double): List<RenderItem> = try {
-        val lister = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-            java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-        val merge = scene.javaClass.getDeclaredMethod("merged", List::class.java, List::class.java, Vec3::class.java).also { it.isAccessible = true }
-        val field = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
+    private fun cloudsOf(scene: CloudScene, camera: Vec3, time: Double): List<RenderItem> {
+        val lists = CloudLists(scene)
         scene.weather.sample(camera, time, scene.air)
-        val near = lister.invoke(scene, camera, time, 0.0, 30_000.0, false)
-        val far = lister.invoke(scene, camera, time, 21_000.0, 100_000.0, false)
-        field.set(scene, merge.invoke(scene, near, far, camera))
+        val near = lists.list(camera, time, 0.0, 30_000.0)
+        val far = lists.list(camera, time, 21_000.0, 100_000.0)
+        lists.show(lists.merged(near, far, camera))
         scene.append(Quat.identity(), time, ArrayList(), 0L)
-        ArrayList<RenderItem>().also { scene.append(Quat.identity(), time, it, 2_000_000_000L) }
-    } catch (e: Exception) {
-        println("no storm clouds: ${e.cause ?: e}"); emptyList()
+        return ArrayList<RenderItem>().also { scene.append(Quat.identity(), time, it, 2_000_000_000L) }
     }
 
     private val width = 960

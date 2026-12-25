@@ -70,8 +70,15 @@ data class PadConfig(
  * one-shot button fires on press, even if released before the frame. A held one (throttle, roll,
  * zoom) works every frame it's down. Sticks have a dead zone and a gentle curve, and steering is
  * only sent when it changes, like the keys.
+ *
+ * A button belongs to whichever of the craft and the menus had the controller when it went down.
+ * Held while the other takes over, it does nothing more until it's let go. The sticks carry on.
  */
-class PadInput(private val config: () -> PadConfig) {
+class PadInput(
+    /** Where the controller goes right now, for a press between frames. */
+    private val mode: () -> PadMode = { PadMode.FLIGHT },
+    private val config: () -> PadConfig,
+) {
 
     /** The last button pressed, anywhere, so settings can show which is which. */
     var lastPressed: PadButton? by mutableStateOf(null)
@@ -107,15 +114,26 @@ class PadInput(private val config: () -> PadConfig) {
 
     private val shaped = FloatArray(2)
 
+    /** Buttons held at all, a trigger from its first touch. */
+    private val held = BooleanArray(PadButton.entries.size)
+    /** Buttons the craft, and the menus, have had since they went down. */
+    private val flown = BooleanArray(PadButton.entries.size)
+    private val inMenus = BooleanArray(PadButton.entries.size)
+
     /** Buttons a [PadPanel] took, which do nothing else until they're let go. */
     private val taken = BooleanArray(PadButton.entries.size)
 
     fun update(from: PadState) {
         val dead = config().deadZone
+        val flying = mode() == PadMode.FLIGHT
         for (button in PadButton.entries) {
             val i = button.ordinal
             val value = from.buttons[i]
             state.buttons[i] = value
+            val holding = value >= TRIGGER_FLOOR
+            if (!holding) { flown[i] = false; inMenus[i] = false }
+            else if (!held[i]) { if (flying) flown[i] = true else inMenus[i] = true }
+            held[i] = holding
             val now = value > PRESSED
             if (now && !down[i]) {
                 pressed[i] = true
@@ -132,6 +150,9 @@ class PadInput(private val config: () -> PadConfig) {
         }
     }
 
+    /** Whether the menus can use [button]: it's down, and the craft hasn't had it since it was pressed. */
+    fun forMenus(button: PadButton): Boolean = held[button.ordinal] && !flown[button.ordinal]
+
     /** Lets go of everything, as when the controller's gone. */
     fun clear() {
         update(PadState())
@@ -143,11 +164,14 @@ class PadInput(private val config: () -> PadConfig) {
         lastNanos = nanos
         val setup = config()
         val bindings = setup.bindings
+        val had = if (mode == PadMode.FLIGHT) flown else inMenus
+        for (i in held.indices) if (held[i]) had[i] = true
         when (mode) {
             PadMode.MENU -> {
                 letGo(target)
                 pressed.fill(false)
-                usedSinceTick = false
+                // A card can take the focus once a controller's in hand.
+                if (usedSinceTick) { target.used(); usedSinceTick = false }
                 inMenu = true
                 return
             }
@@ -166,6 +190,7 @@ class PadInput(private val config: () -> PadConfig) {
         }
         // The press that closed a list doesn't stage or brake too.
         if (inMenu) { inMenu = false; pressed.fill(false) }
+        for (i in pressed.indices) if (inMenus[i]) pressed[i] = false
         if (usedSinceTick) { target.used(); usedSinceTick = false }
 
         val open = panel?.open == true
@@ -209,7 +234,7 @@ class PadInput(private val config: () -> PadConfig) {
         var throttle = 0f; var roll = 0f; var zoom = 0f
         for (button in PadButton.entries) {
             val amount = amount(button)
-            if (amount == 0f || taken[button.ordinal]) continue
+            if (amount == 0f || taken[button.ordinal] || inMenus[button.ordinal]) continue
             when (bindings.action(layer, button)) {
                 PadAction.THROTTLE_UP -> throttle += amount
                 PadAction.THROTTLE_DOWN -> throttle -= amount

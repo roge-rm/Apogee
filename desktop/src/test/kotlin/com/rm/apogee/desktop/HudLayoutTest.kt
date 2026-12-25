@@ -67,11 +67,14 @@ class HudLayoutTest {
         if (busy >= 1) { hasRcs = true; rcsArmed = true; hasWheels = true; hasFlaps = true }
         if (busy >= 2) { hasFoldouts = true; hasDrill = true; hasConverter = true; groupsUsed = listOf(1, 2, 3) }
         // Every switch there is.
-        if (busy >= 3) power = HudState.PowerReadout(
-            charge = 1f, capacity = 1f, net = 0f, powered = true, needsSignal = false, signal = com.rm.apogee.core.world.Signal.entries.first(),
-            relays = 0, controllable = true, deployed = false, gearFolds = true, ballast = 0.5f, lamps = true, hasKeeper = true, hooked = true,
-        )
+        if (busy >= 3) power = lit.copy(gearFolds = true, ballast = 0.5f, hasKeeper = true, hooked = true)
     }
+
+    /** Powered, with lamps and nothing else to switch. */
+    private val lit = HudState.PowerReadout(
+        charge = 1f, capacity = 1f, net = 0f, powered = true, needsSignal = false, signal = com.rm.apogee.core.world.Signal.entries.first(),
+        relays = 0, controllable = true, deployed = false, lamps = true,
+    )
 
     private fun scene(shape: String, hud: HudState, leftHand: Boolean = false, pad: Boolean = false, touched: () -> Unit = {}, holes: List<Rect> = emptyList(), hint: (Control) -> String? = { null }): ImageComposeScene {
         val (w, h, density) = shapes.getValue(shape)
@@ -90,7 +93,7 @@ class HudLayoutTest {
 
     private fun nodes(scene: ImageComposeScene): List<SemanticsNode> {
         val all = ArrayList<SemanticsNode>()
-        fun walk(n: SemanticsNode) { all.add(n); n.children.forEach(::walk) }
+        fun walk(n: SemanticsNode) { if (n.layoutInfo.isPlaced) { all.add(n); n.children.forEach(::walk) } }
         scene.semanticsOwners.forEach { walk(it.unmergedRootSemanticsNode) }
         return all
     }
@@ -318,6 +321,251 @@ class HudLayoutTest {
             assertTrue("$shape folds", at.none { it.first == "DELETE" })
             val layers = at.single { it.first == "MAP" }.second
             assertTrue("$shape $layers", layers.bottom <= h && layers.right <= w && layers.height > 0f)
+            scene.close()
+        }
+    }
+
+    private fun tap(scene: ImageComposeScene, p: androidx.compose.ui.geometry.Offset, at: Long) {
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Press, p, timeMillis = at, type = androidx.compose.ui.input.pointer.PointerType.Touch)
+        scene.render(at * 1_000_000L)
+        scene.sendPointerEvent(androidx.compose.ui.input.pointer.PointerEventType.Release, p, timeMillis = at + 40, type = androidx.compose.ui.input.pointer.PointerType.Touch)
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        scene.render((at + 200) * 1_000_000L); scene.render((at + 400) * 1_000_000L)
+    }
+
+    /** The switches, by their boxes. */
+    private fun switches(scene: ImageComposeScene): List<Rect> {
+        fun walk(n: SemanticsNode): List<SemanticsNode> = (if (androidx.compose.ui.semantics.SemanticsActions.OnClick in n.config) listOf(n) else emptyList()) + n.children.flatMap(::walk)
+        return walk(nodes(scene).first { it.config.getOrNull(SemanticsProperties.TestTag) == "part-rail" })
+            .map { Rect(it.positionInRoot, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())) }
+    }
+
+    /** The longest step with a burn or a landing up. */
+    private val longStep = TutorialLine("Close the map, hold SAS and pick Retrograde", 16, 16, false, false, null)
+
+    /**
+     * Nearly square, a planned burn or a landing in flight keeps off the craft and every control,
+     * with a tutorial's line over it too, for either hand. Every switch there is takes a tap.
+     */
+    @Test fun flightChipsKeepOffTheCraftWhenNearlySquare() {
+        val wrong = ArrayList<String>()
+        for (busy in 0..3) for (landing in listOf(false, true)) for (pad in listOf(false, true)) for (long in listOf(false, true)) for (leftHand in listOf(false, true)) for (tutored in listOf(false, true)) {
+            // No tutorial's craft has every switch.
+            if (busy == 3 && tutored) continue
+            val name = "busy=$busy${if (landing) " landing" else ""}${if (pad) " pad" else ""}${if (long) " long" else ""}${if (leftHand) " left" else ""}${if (tutored) " tutorial" else ""}"
+            var taps = 0
+            val scene = scene("square", flying(busy).apply {
+                if (tutored) tutorial = longStep
+                telemetry = orbit
+                if (landing) this.landing = GameSession.LandingReadout(impactIn = if (long) 599.0 else 42.0, impactSpeed = 2_110.0, brakeIn = 12.0, canAuto = true, auto = long)
+                else burn = burn(long)
+            }, leftHand, pad, touched = { taps++ })
+            scene.render(); scene.render(200_000_000L); scene.render(300_000_000L)
+            val (w, h, density) = shapes.getValue("square")
+            // The burn or landing, by its words, and the step's line over it.
+            val slot = tagged(scene, "top-prompt").single().second
+            val words = texts(scene).filter { it.second.intersect(slot) == it.second }
+            val chip = words.map { it.second }.filter { it != words.firstOrNull { w -> tutored && w.first == longStep.text }?.second && !(tutored && it.top < slot.top + 24f * density) }
+                .reduce { a, b -> Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)) }
+                .let { Rect(it.left - 10f * density, it.top - 4f * density, it.right + 10f * density, it.bottom + 4f * density) }
+            val prompts = listOf(chip) + if (tutored) listOf(Rect(slot.left, slot.top, slot.right, slot.top + 26f * density)) else emptyList()
+            val craft = Rect(w / 2f - 20f * density, h / 2f - 20f * density, w / 2f + 20f * density, h / 2f + 20f * density)
+            for (prompt in prompts) if (prompt.overlaps(craft)) wrong += "$name: $prompt over the craft"
+            for (prompt in prompts) for ((what, box) in tagged(scene, "hud-") + tagged(scene, "top-") + tagged(scene, "part-"))
+                if (what != "top-prompt" && what != "hud-left" && what != "hud-right" && prompt.overlaps(box)) wrong += "$name: $prompt over $what $box"
+            for (button in if (landing) listOf("AUTO LAND") else listOf("WARP TO", "AUTO"))
+                if (texts(scene).none { it.first.startsWith(button) && it.second.width > 30f * density }) wrong += "$name: no $button"
+            if (tutored) texts(scene).single { it.first == longStep.text }.second.let { if (it.height > 26f * density) wrong += "$name: the step wraps, $it" }
+            if (busy > 0) {
+                val rail = switches(scene)
+                if (rail.size != listOf(0, 4, 10, 17)[busy]) wrong += "$name: ${rail.size} switches"
+                val corner = tagged(scene, if (leftHand) "hud-left" else "hud-right").single().second
+                for ((i, s) in rail.withIndex()) {
+                    if (s.intersect(Rect(0f, 0f, w.toFloat(), h.toFloat())) != s || s.height < 36f * density || s.width < 43f * density) wrong += "$name: switch $i $s"
+                    if (prompts.any(s::overlaps) || s.overlaps(corner)) wrong += "$name: switch $i $s covered"
+                }
+                // The top one, which works the brakes or reverse.
+                if (busy == 1) for (what in listOf("BRK", "RCS")) {
+                    val before = taps
+                    tap(scene, described(scene, what)!!.center, 1_000L + 1_000L * taps)
+                    if (taps != before + 1) wrong += "$name: a tap on $what is lost"
+                }
+            }
+            if (busy >= 1 && !long) save(scene, "square-$busy-${if (landing) "landing" else "burn"}${if (pad) "-pad" else ""}${if (long) "-long" else ""}${if (leftHand) "-left" else ""}${if (tutored) "-tutorial" else ""}")
+            scene.close()
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    /** Nearly square, the open burn panel takes the bottom of the map from the controls, and folding it gives them back. */
+    @Test fun theBurnPanelTakesTheBottomWhenNearlySquare() {
+        for (shape in listOf("square", "even", "square-large")) for (pad in listOf(false, true)) for (leftHand in listOf(false, true)) {
+            val scene = scene(shape, flying(1).apply { telemetry = orbit; mapMode = true; burn = burn(false); power = lit }, leftHand, pad)
+            scene.render(); scene.render(200_000_000L)
+            if (!pad) save(scene, "$shape-map-burn${if (leftHand) "-left" else ""}")
+            val h = shapes.getValue(shape).second
+            assertTrue("$shape: controls under the panel", tagged(scene, "hud-").none { it.first in listOf("hud-left", "hud-right", "hud-navball", "hud-stage") } && described(scene, "LIGHTS") == null)
+            val first = texts(scene).single { it.first == "BURN" }.second
+            if (shape == "square") assertTrue("$shape: the panel starts at ${first.top}", first.top > h * 0.52f)
+            tap(scene, first.center, 700)
+            assertTrue("$shape folds", texts(scene).none { it.first == "DELETE" })
+            assertTrue("$shape: the controls come back", tagged(scene, "hud-").any { it.first == "hud-left" } && described(scene, "LIGHTS") != null)
+            assertTrue("$shape: the first line goes back up", texts(scene).single { it.first == "BURN" }.second.top < h * 0.5f)
+            if (!pad) save(scene, "$shape-map-folded${if (leftHand) "-left" else ""}")
+            val rail = tagged(scene, "part-rail").single().second
+            if (shape == "square") assertTrue("the folded line is over the switches", !tagged(scene, "top-prompt").single().second.overlaps(rail))
+            tap(scene, texts(scene).single { it.first == "BURN" }.second.center, 1_700)
+            assertTrue("$shape opens", texts(scene).any { it.first == "DELETE" })
+            scene.close()
+        }
+        // Wider screens keep their controls.
+        val wide = scene("phone", flying(1).apply { telemetry = orbit; mapMode = true; burn = burn(false) })
+        wide.render(); wide.render(200_000_000L)
+        assertTrue(tagged(wide, "hud-").any { it.first == "hud-left" })
+        wide.close()
+    }
+
+    private fun settle(scene: ImageComposeScene, from: Long) {
+        for (k in 0..3) { androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications(); scene.render((from + k * 100) * 1_000_000L) }
+    }
+
+    /** With no chips, or a wide row of them, the burn and a step's line still miss the throttle, for either hand. */
+    @Test fun aBurnMissesTheThrottleWhateverTheChips() {
+        val wrong = ArrayList<String>()
+        for (chips in listOf(-1, 0, 2, 3, 4)) for (leftHand in listOf(false, true)) for (tutored in listOf(false, true)) for (busy in listOf(1, 2)) {
+            val hud = (if (chips < 0) flying(busy).apply { crewSeats = 0; telemetry = orbit } else crowded(busy, chips, multiplayer = false).apply { goal = null }).apply {
+                burn = burn(true); if (tutored) tutorial = longStep
+            }
+            val scene = scene("square", hud, leftHand)
+            settle(scene, 0)
+            val name = "chips=$chips busy=$busy${if (leftHand) " left" else ""}${if (tutored) " tutorial" else ""}"
+            save(scene, "square-chips$chips-$busy${if (leftHand) "-left" else ""}${if (tutored) "-tutorial" else ""}")
+            val slot = tagged(scene, "top-prompt").single().second
+            val strip = tagged(scene, "top-strip").single().second
+            // Too many chips for it to go beside, it's under them as on other screens.
+            if (slot.top > strip.bottom + 12f * 2.625f) { println("$name: under the chips"); scene.close(); continue }
+            val chip = texts(scene).filter { it.first.startsWith("BURN IN") || it.first.startsWith("850 m/s") || it.first.startsWith("AUTO") || it.first == "WARP TO" }.map { it.second }
+            val throttle = tagged(scene, "part-throttle").single().second
+            for (b in chip) for ((what, box) in switches(scene).map { "a switch" to it } + ("the throttle" to throttle)) if (b.overlaps(box)) wrong += "$name: $b over $what $box"
+            if (tutored) texts(scene).single { it.first == longStep.text }.second.let { if (it.height > 26f * 2.625f) wrong += "$name: the step wraps, $it" }
+            scene.close()
+        }
+        assertTrue(wrong.joinToString("\n"), wrong.isEmpty())
+    }
+
+    /** A landing too far off to show leaves the prompts where they were. */
+    @Test fun aFarLandingLeavesTheSwitchesAlone() {
+        val rails = listOf(null, 601.0, 42.0).map { due ->
+            val scene = scene("square", flying(2).apply { telemetry = orbit; landing = due?.let { GameSession.LandingReadout(it, 2_110.0, 12.0, false) } })
+            settle(scene, 0)
+            tagged(scene, "part-rail").single().second.also { scene.close() }
+        }
+        assertEquals(rails[0], rails[1])
+        assertTrue("${rails[2]}", rails[2].top > rails[0].top)
+    }
+
+    /** With the burn panel over the flight controls, a step about one of them lights up MAP, unless a button or key is named for it. */
+    @Test fun aStepUnderTheBurnPanelLightsUpTheMap() {
+        val line = TutorialLine("Full throttle when it says Burn now", 7, 16, false, false, Control.THROTTLE)
+        for (hint in listOf(null, "RT")) {
+            val hud = flying(1).apply { telemetry = orbit; mapMode = true; burn = burn(false).copy(startsIn = -1.0); tutorial = line }
+            val scene = scene("square", hud, hint = { hint })
+            settle(scene, 0)
+            assertEquals("MAP lit, hint $hint", hint == null, amber(scene, ringed(scene, "Map view"), 2.625f, 500_000_000L))
+            if (hint == null) save(scene, "square-map-step")
+            hud.mapMode = false
+            settle(scene, 700)
+            assertTrue("the throttle lit in flight", amber(scene, ringed(scene, "part-throttle"), 2.625f, 1_200_000_000L))
+            assertTrue("MAP dark in flight", !amber(scene, ringed(scene, "Map view"), 2.625f, 1_300_000_000L))
+            hud.mapMode = true
+            settle(scene, 1_500)
+            assertTrue("the panel is as it was", texts(scene).any { it.first == "DELETE" })
+            scene.close()
+        }
+    }
+
+    /** The SAS list opened over the burn panel folds it, shows on the screen, and gives it back after. */
+    @Test fun theSasListShowsOverTheBurnPanel() {
+        for (shape in listOf("square", "even", "square-large")) for (leftHand in listOf(false, true)) {
+            val hud = flying(1).apply { telemetry = orbit; mapMode = true; burn = burn(false); stagesExpanded = true }
+            val scene = scene(shape, hud, leftHand)
+            settle(scene, 0)
+            assertTrue("$shape: no stage list behind the panel", texts(scene).none { it.first.startsWith("chute") })
+            hud.sasPickerOpen = true
+            settle(scene, 500)
+            assertTrue("$shape folds", texts(scene).none { it.first == "DELETE" })
+            val (w, h) = shapes.getValue(shape)
+            val screen = Rect(0f, 0f, w.toFloat(), h.toFloat())
+            val prograde = texts(scene).single { it.first.equals("prograde", ignoreCase = true) }.second
+            assertTrue("$shape: the list at $prograde", prograde.width > 0f && prograde.intersect(screen) == prograde)
+            save(scene, "$shape-map-sas${if (leftHand) "-left" else ""}")
+            tap(scene, prograde.center, 1_000)
+            assertTrue("$shape: a pick closes it", !hud.sasPickerOpen)
+            assertTrue("$shape: the panel comes back", texts(scene).any { it.first == "DELETE" })
+            scene.close()
+        }
+    }
+
+    /** The stick, a roll button or the throttle's + held as the burn panel hides them still let go. */
+    @Test fun aHeldControlLetsGoWhenHidden() {
+        for (what in listOf("stick", "roll", "nudge")) {
+            var stick = 0f to 0f
+            var roll = 0f
+            var nudges = 0
+            val hud = flying(1).apply { telemetry = orbit; burn = burn(false) }
+            val scene = ImageComposeScene(1240, 1080, Density(2.625f)) {
+                ApogeeTheme {
+                    FlightScreen(
+                        hud = hud, controlOpacity = 1f, showDebugOverlay = false, leftHandMode = false,
+                        onThrottleChange = { nudges++ }, onAttitude = { p, y -> stick = p to y }, onRoll = { roll = it }, onStage = {}, onToggleSas = {},
+                        onToggleBrakes = {}, onToggleMap = {}, onJoin = {}, onExit = {},
+                    )
+                }
+            }
+            settle(scene, 0)
+            fun send(type: androidx.compose.ui.input.pointer.PointerEventType, p: androidx.compose.ui.geometry.Offset, at: Long) {
+                scene.sendPointerEvent(type, p, timeMillis = at, type = androidx.compose.ui.input.pointer.PointerType.Touch)
+                settle(scene, at)
+            }
+            val at = when (what) {
+                "stick" -> tagged(scene, "hud-right").single().second.let { androidx.compose.ui.geometry.Offset(it.center.x - 40f, it.center.y + 60f) }
+                "roll" -> texts(scene).single { it.first == "↻" }.second.center
+                else -> texts(scene).single { it.first == "+" }.second.center
+            }
+            val to = at + androidx.compose.ui.geometry.Offset(60f, -50f)
+            send(androidx.compose.ui.input.pointer.PointerEventType.Press, at, 500)
+            if (what == "stick") { send(androidx.compose.ui.input.pointer.PointerEventType.Move, at + androidx.compose.ui.geometry.Offset(40f, 0f), 900); send(androidx.compose.ui.input.pointer.PointerEventType.Move, to, 1_300) }
+            assertTrue("$what held", when (what) { "stick" -> stick != (0f to 0f); "roll" -> roll != 0f; else -> nudges > 0 })
+            hud.mapMode = true
+            settle(scene, 1_700)
+            assertTrue("hidden", tagged(scene, "hud-").none { it.first == "hud-right" })
+            send(androidx.compose.ui.input.pointer.PointerEventType.Release, if (what == "stick") to else at, 2_200)
+            assertEquals("the $what lets go of the stick", 0f, kotlin.math.abs(stick.first) + kotlin.math.abs(stick.second), 0f)
+            assertEquals("the roll lets go", 0f, roll, 0f)
+            val after = nudges
+            for (k in 0..5) { Thread.sleep(100); settle(scene, 3_000L + k * 500) }
+            assertEquals("the throttle stops", after, nudges)
+            scene.close()
+        }
+    }
+
+    /** Every switch's words fit on it. */
+    @Test fun switchesFitTheirWords() {
+        for (shape in shapes.keys) {
+            val scene = scene(shape, flying(3).apply { power = power!!.copy(lights = com.rm.apogee.core.part.LightMode.ON) })
+            scene.render(); scene.render(200_000_000L)
+            val density = shapes.getValue(shape).third
+            fun words(start: SemanticsNode): List<SemanticsNode> = listOf(start) + start.children.flatMap(::words)
+            val rail = nodes(scene).first { it.config.getOrNull(SemanticsProperties.TestTag) == "part-rail" }
+            val said = words(rail).filter { SemanticsProperties.Text in it.config }
+            assertTrue("$shape", said.any { it.config[SemanticsProperties.Text].first().text == "LIGHTS ON" })
+            for (n in said) {
+                val laid = ArrayList<androidx.compose.ui.text.TextLayoutResult>()
+                n.config[androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult].action!!(laid)
+                val wide = laid.single().getLineRight(0) - laid.single().getLineLeft(0)
+                assertTrue("$shape: ${n.config[SemanticsProperties.Text]} is $wide", wide <= 43f * density && !laid.single().hasVisualOverflow)
+            }
+            if (shape == "desktop") save(scene, "lights-desktop")
             scene.close()
         }
     }

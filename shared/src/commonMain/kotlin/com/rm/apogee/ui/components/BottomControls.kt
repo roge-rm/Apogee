@@ -2,6 +2,8 @@ package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.Layout
@@ -41,9 +43,11 @@ fun BottomControls(
     modifier: Modifier = Modifier,
     /** Where the chips are, in pixels, for the middle pieces to keep off. */
     chips: () -> IntRect = { IntRect.Zero },
+    /** Out of the way of a panel along the bottom. They keep their state. */
+    hidden: Boolean = false,
 ) {
     val faded: @Composable (String, @Composable () -> Unit) -> (@Composable () -> Unit) = { tag, content ->
-        { Box(Modifier.testTag(tag).alpha(alpha)) { content() } }
+        { CompositionLocalProvider(LocalControlsHidden provides hidden) { Box(Modifier.testTag(tag).alpha(alpha)) { content() } } }
     }
     Layout(
         contents = listOf(faded(HUD_LEFT, left), faded(HUD_RIGHT, right), faded(HUD_NAVBALL, navball), faded(HUD_STAGE_TAB, stageTab), faded(HUD_STAGE, stage)),
@@ -82,6 +86,7 @@ fun BottomControls(
         val tab = groups[3].single().measure(loose.copy(maxWidth = at.tab.width))
 
         layout(width, height) {
+            if (hidden) return@layout
             l.place(lAt.topLeft)
             r.place(rAt.topLeft)
             ball.place(at.ball.topLeft)
@@ -90,6 +95,9 @@ fun BottomControls(
         }
     }
 }
+
+/** Whether the control is out of the way. It gets no more touches then, so anything held lets go by itself. */
+internal val LocalControlsHidden = compositionLocalOf { false }
 
 /** Where the three middle pieces go. */
 private class Spots(val ball: IntRect, val stage: IntRect, val tab: IntRect) {

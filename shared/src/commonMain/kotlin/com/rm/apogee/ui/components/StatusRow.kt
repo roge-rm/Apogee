@@ -38,9 +38,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.Volcano
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +60,12 @@ import androidx.compose.ui.window.PopupProperties
 import com.rm.apogee.core.world.ServerMessage
 import com.rm.apogee.game.HudState
 import com.rm.apogee.game.WeatherWarnings
-import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
+import com.rm.apogee.ui.theme.pale
+import com.rm.apogee.ui.theme.SeeThrough
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -311,28 +309,25 @@ private fun Chip(chip: StatusChip, alpha: Float, onTap: () -> Unit) {
     Row(
         (if (chip.key == "crew") Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.CREW) else Modifier)
             .alpha(alpha)
-            .clip(RoundedCornerShape(Dimens.CornerTight))
-            .background(
-                when {
-                    chip.solid -> androidx.compose.ui.graphics.lerp(chip.colour, Color.Black, SOLID_DARKER)
-                    chip.danger -> chip.colour.alpha(0.3f).overDark(ApogeeAlpha.SCRIM)
-                    else -> Color.Black.alpha(ApogeeAlpha.SCRIM)
-                },
+            .then(
+                if (chip.solid) Modifier.clip(RoundedCornerShape(Dimens.CornerTight)).background(androidx.compose.ui.graphics.lerp(chip.colour, Color.Black, SOLID_DARKER))
+                else if (chip.danger) Modifier.seeThrough(RoundedCornerShape(Dimens.CornerTight), chip.colour, SeeThrough.READING)
+                else Modifier.seeThrough(RoundedCornerShape(Dimens.CornerTight)),
             )
             .clickable(onClick = onTap)
             .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val ink = if (chip.solid) Color.White else chip.colour
-        Icon(chip.icon, contentDescription = chip.key, tint = ink, modifier = Modifier.size(15.dp))
+        OutlinedIcon(chip.icon, contentDescription = chip.key, tint = ink, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(4.dp))
-        Text(chip.text, style = TelemetryTextStyle, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        OutlinedText(chip.text, style = TelemetryTextStyle, color = ink.pale(), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         chip.bar?.let { fill ->
             Spacer(Modifier.width(6.dp))
             Box(
                 Modifier.size(width = BAR_WIDTH, height = 6.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color.White.alpha(0.15f)),
+                    .background(Color.Black.alpha(TROUGH)),
             ) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(chip.colour))
             }

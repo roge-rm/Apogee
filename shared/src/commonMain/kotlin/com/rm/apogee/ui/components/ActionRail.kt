@@ -30,17 +30,22 @@ import androidx.compose.material.icons.filled.SolarPower
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VerticalAlignCenter
 import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rm.apogee.core.world.DrillState
@@ -50,7 +55,7 @@ import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
+import com.rm.apogee.ui.theme.pale
 import kotlin.math.roundToInt
 
 /** What the rail's switches do. */
@@ -99,10 +104,12 @@ fun ActionRail(
     columns: Int,
     tallest: Int,
     modifier: Modifier = Modifier,
+    /** The height there is, to close up in when the switches need it. */
+    room: Dp = Dp.Infinity,
     /** Height above the ground under which someone on EVA is on their feet. */
     groundedBelow: Double = 3.0,
 ) {
-    val idle = Color.White.alpha(ApogeeAlpha.SECONDARY)
+    val idle = Color.White
     // Another craft may have no lamps to set.
     val lamps = hud.power?.lamps == true
     androidx.compose.runtime.LaunchedEffect(lamps) { if (!lamps) hud.lightPickerOpen = false }
@@ -206,11 +213,19 @@ fun ActionRail(
     }
     if (switches.isEmpty()) return
     if (hud.lightPickerOpen) LightPicker(hud.power?.lights, onPick = { actions.onLightMode(it); hud.lightPickerOpen = false }, onDismiss = { hud.lightPickerOpen = false })
-    val rows = maxOf(perColumn, minOf(tallest, (switches.size + columns - 1) / columns)).coerceAtLeast(1)
+    val rows = if (room == Dp.Infinity) maxOf(perColumn, minOf(tallest, (switches.size + columns - 1) / columns)).coerceAtLeast(1)
+    else {
+        fun rowsOf(high: Dp) = ((room + RAIL_CLOSED_GAP) / (high + RAIL_CLOSED_GAP)).toInt().coerceAtLeast(1)
+        // Lower switches before more columns, which would leave the navball no room.
+        rowsOf(RAIL_BUTTON).let { if (switches.size <= it * columns) minOf(it, perColumn) else minOf(rowsOf(RAIL_LOWEST), (switches.size + columns - 1) / columns).coerceAtLeast(it) }
+    }
+    val used = minOf(rows, switches.size)
+    val high = ((room - RAIL_CLOSED_GAP * (used - 1)) / used).coerceIn(RAIL_LOWEST, RAIL_BUTTON)
+    val gap = if (RAIL_BUTTON * used + RAIL_GAP * (used - 1) <= room) RAIL_GAP else RAIL_CLOSED_GAP
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(RAIL_GAP), verticalAlignment = Alignment.Bottom) {
         for (column in switches.chunked(rows)) {
-            Column(verticalArrangement = Arrangement.spacedBy(RAIL_GAP)) {
-                for (s in column) RailButton(s)
+            Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                for (s in column) RailButton(s, high)
             }
         }
     }
@@ -253,26 +268,33 @@ private fun LightPicker(current: com.rm.apogee.core.part.LightMode?, onPick: (co
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun RailButton(s: RailSwitch) {
+private fun RailButton(s: RailSwitch, high: Dp) {
     Column(
         (s.control?.let { Modifier.pointedAt(it) } ?: Modifier)
-            .size(RAIL_BUTTON)
-            .clip(RoundedCornerShape(Dimens.CornerSmall))
-            .background(if (s.on) s.tint.alpha(0.28f).overDark(ApogeeAlpha.SCRIM) else Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .size(RAIL_BUTTON, high)
+            .seeThrough(RoundedCornerShape(Dimens.CornerSmall), if (s.on) s.tint else Color.Unspecified)
             .then(
                 if (s.onLongPress != null) Modifier.combinedClickable(onClick = s.onTap, onLongClick = s.onLongPress)
                 else Modifier.clickable(onClick = s.onTap),
             )
-            .padding(top = 5.dp),
+            .padding(top = 5.dp - (RAIL_BUTTON - high) / 2),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(s.icon, contentDescription = s.caption, tint = s.tint, modifier = Modifier.size(20.dp))
-        Text(
+        OutlinedIcon(s.icon, contentDescription = s.caption, tint = s.tint, modifier = Modifier.size(20.dp))
+        // A wide caption is drawn smaller to fit.
+        val words = rememberTextMeasurer(cacheSize = 2)
+        val font = LocalTextStyle.current.merge(TextStyle(fontSize = 8.sp, fontWeight = FontWeight.Bold))
+        val density = LocalDensity.current
+        val shrink = remember(s.caption, font, density) {
+            val wide = words.measure(s.caption, font, softWrap = false, maxLines = 1).size.width + with(density) { 1.dp.toPx() }
+            (with(density) { (RAIL_BUTTON - 3.dp).toPx() } / wide).coerceAtMost(1f)
+        }
+        OutlinedText(
             s.caption,
-            fontSize = 8.sp,
+            fontSize = 8.sp * shrink,
             lineHeight = 9.sp,
             fontWeight = FontWeight.Bold,
-            color = s.tint,
+            color = s.tint.pale(),
             maxLines = 1,
             softWrap = false,
         )
@@ -292,4 +314,10 @@ private fun drillNote(state: DrillState?): String = when (state) {
 
 /** One switch, square, a thumb's width. */
 val RAIL_BUTTON = 44.dp
-private val RAIL_GAP = 6.dp
+internal val RAIL_GAP = 6.dp
+
+/** As low as a switch goes when there are a lot of them. */
+private val RAIL_LOWEST = 36.dp
+
+/** Between switches one over the other when they're short of height. */
+internal val RAIL_CLOSED_GAP = 3.dp

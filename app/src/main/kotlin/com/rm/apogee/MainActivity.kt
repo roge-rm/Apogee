@@ -10,6 +10,8 @@ import android.hardware.input.InputManager
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -27,6 +29,7 @@ import com.rm.apogee.core.Folder
 import com.rm.apogee.core.part.StockParts
 import com.rm.apogee.game.AndroidServerBrowser
 import com.rm.apogee.game.ServerBrowser
+import com.rm.apogee.input.PadButton
 import com.rm.apogee.input.PadMode
 import com.rm.apogee.platform.AndroidPerfHints
 import com.rm.apogee.platform.PerfHints
@@ -75,14 +78,21 @@ class MainActivity : ComponentActivity(), AppHost {
     /**
      * Controller buttons. In flight they fly the craft and nothing else sees them. In menus (or
      * over a panel in flight) the D-pad moves, A presses and B goes back. Android usually maps A to
-     * D-pad centre and B to Back itself; this covers controllers that don't.
+     * D-pad centre and B to Back itself; this covers controllers that don't. A button held from
+     * flight does nothing in them, see [com.rm.apogee.input.PadInput.forMenus].
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (!::app.isInitialized) return super.dispatchKeyEvent(event)
-        if (!gamepad.key(event)) return keyboardKey(event)
+        val button = gamepad.button(event) ?: return keyboardKey(event)
+        // Asked on both sides, as a press isn't down before and a release isn't after.
+        val held = app.pad.forMenus(button)
+        gamepad.key(event)
         app.pad.update(gamepad.state)
         event.device?.takeIf { !it.isVirtual }?.let { app.controllerName = it.name }
         if (app.padMode() == PadMode.FLIGHT) return true
+        if (!held && !app.pad.forMenus(button)) return true
+        // A held A isn't pressed again, as on a card that has just taken the focus.
+        if (button == PadButton.A && event.repeatCount > 0) return true
         // Only the D-pad, A and B work the menus. Others are blocked so Android's stand-ins (Y as
         // Back, stick clicks as presses) don't fire, which matters on the controller page.
         val navigates = event.keyCode == KeyEvent.KEYCODE_BUTTON_A || event.keyCode == KeyEvent.KEYCODE_BUTTON_B ||
@@ -145,9 +155,13 @@ class MainActivity : ComponentActivity(), AppHost {
         return super.dispatchGenericMotionEvent(event)
     }
 
-    /** A list opened over the flight has the buttons now, and gets their releases too. */
+    /**
+     * A list opened over the flight has the buttons now, and gets their releases too. A popup's
+     * window can bring the system bars back, so they're hidden again when it closes.
+     */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && barsHidden) hideSystemBars()
         if (hasFocus || !::app.isInitialized) return
         gamepad.clear()
         app.pad.update(gamepad.state)
@@ -177,6 +191,7 @@ class MainActivity : ComponentActivity(), AppHost {
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
+        keepBarsHidden()
         // A craft file this was opened with, once everything's set up.
         window.decorView.post { handleSharedIntent(intent) }
         findViewById<ComposeView>(R.id.hud_compose_view).setContent { app.Content() }
@@ -216,8 +231,38 @@ class MainActivity : ComponentActivity(), AppHost {
     }
 
     override fun hideSurface() {
-        surfaceView?.let { findViewById<FrameLayout>(R.id.game_surface_host).removeView(it) }
+        val view = surfaceView ?: return
         surfaceView = null
+        holdUntilDrawn(view)
+        findViewById<FrameLayout>(R.id.game_surface_host).removeView(view)
+    }
+
+    /** Surface views taken down but still in the last frame drawn. */
+    private val removedSurfaces = mutableListOf<GLSurfaceView>()
+
+    /**
+     * Keeps [view] from being collected until a frame without it has been drawn. The render thread
+     * calls back into a removed view during that frame, through a weak reference. On Android 9 the
+     * call can free the view's surface a second time if the finalizer got to it first.
+     */
+    private fun holdUntilDrawn(view: GLSurfaceView) {
+        removedSurfaces += view
+        val decor = window.decorView
+        val listener = object : ViewTreeObserver.OnDrawListener {
+            private var posted = false
+
+            override fun onDraw() {
+                if (posted) return
+                posted = true
+                // The render thread is done with the view when this frame's draw returns, and a
+                // draw listener can't be removed from its own callback.
+                decor.post {
+                    decor.viewTreeObserver.removeOnDrawListener(this)
+                    removedSurfaces -= view
+                }
+            }
+        }
+        decor.viewTreeObserver.addOnDrawListener(listener)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -396,7 +441,27 @@ class MainActivity : ComponentActivity(), AppHost {
 
     // --- system bars ---------------------------------------------------------
 
-    override fun fullscreen(on: Boolean) = if (on) hideSystemBars() else showSystemBars()
+    /** Whether the app wants the bars hidden, whatever's showing now. */
+    private var barsHidden = false
+
+    override fun fullscreen(on: Boolean) {
+        barsHidden = on
+        if (on) hideSystemBars() else showSystemBars()
+    }
+
+    /**
+     * Before Android 11 the system clears the window's full screen flags when another window shows
+     * the bars, sometimes only after that window has closed.
+     */
+    @Suppress("DEPRECATION")
+    private fun keepBarsHidden() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return
+        val decor = window.decorView
+        decor.setOnSystemUiVisibilityChangeListener { shown ->
+            if (shown and View.SYSTEM_UI_FLAG_FULLSCREEN != 0) return@setOnSystemUiVisibilityChangeListener
+            decor.post { if (barsHidden && decor.hasWindowFocus()) hideSystemBars() }
+        }
+    }
 
     override val fullscreenMenus: Boolean get() = true
 

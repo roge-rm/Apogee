@@ -1,6 +1,7 @@
 package com.rm.apogee.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -15,7 +16,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -29,8 +29,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
+import com.rm.apogee.ui.theme.SeeThrough
 import com.rm.apogee.ui.theme.alpha
 import kotlin.math.roundToInt
 
@@ -48,6 +48,7 @@ fun VerticalAxisSlider(
     /** Anything at or below this reads as zero, so the bottom means off. Zero for none. */
     snapToZero: Float = 0f,
 ) {
+    val hidden = LocalControlsHidden.current
     var heightPx by remember { mutableFloatStateOf(1f) }
     val thumbPx = with(androidx.compose.ui.platform.LocalDensity.current) { thumbSize.toPx() }
     // Same travel the thumb is drawn on, so touching the thumb reads its own value.
@@ -64,7 +65,7 @@ fun VerticalAxisSlider(
             .pointerInput(Unit) {
                 detectTapGestures { offset -> onValueChange(at(offset.y)) }
             }
-            .pointerInput(Unit) {
+            .pointerInput(hidden) {
                 detectDragGestures(
                     onDragStart = { offset -> onValueChange(at(offset.y)) },
                 ) { change, _ ->
@@ -79,7 +80,8 @@ fun VerticalAxisSlider(
                 .width(trackWidth)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(trackWidth / 2))
-                .background(Color.White.alpha(ApogeeAlpha.BORDER)),
+                .background(Color.Black.alpha(TROUGH))
+                .border(0.75.dp, Color.White.alpha(SeeThrough.PALE_EDGE), RoundedCornerShape(trackWidth / 2)),
         )
         // The filled part, drawn from the bottom up.
         Box(
@@ -88,7 +90,7 @@ fun VerticalAxisSlider(
                 .fillMaxHeight(value.coerceIn(0f, 1f))
                 .align(Alignment.BottomCenter)
                 .clip(RoundedCornerShape(trackWidth / 2))
-                .background(ApogeeColors.Accent.alpha(0.7f)),
+                .background(ApogeeColors.Accent),
         )
         Box(
             Modifier
@@ -98,15 +100,21 @@ fun VerticalAxisSlider(
                 }
                 .size(thumbSize)
                 .clip(CircleShape)
-                .background(ApogeeColors.Accent),
+                .background(ApogeeColors.Accent)
+                .border(1.5.dp, Color.Black.alpha(SeeThrough.DARK_EDGE), CircleShape),
         )
     }
 }
+
+/** The dark of a slider's track or a bar that's filled in. */
+internal const val TROUGH = 0.45f
 
 /** A step button for the end of a slider. A tap is one step. Holding repeats, speeding up. */
 @Composable
 fun NudgeButton(label: String, onNudge: () -> Unit, modifier: Modifier = Modifier) {
     var pressed by remember { mutableStateOf(false) }
+    val hidden = LocalControlsHidden.current
+    LaunchedEffect(hidden) { if (hidden) pressed = false }
     val nudge by rememberUpdatedState(onNudge)
     // Only the repeat. The first step fires on the press, or a quick tap could be missed.
     LaunchedEffect(pressed) {
@@ -123,8 +131,8 @@ fun NudgeButton(label: String, onNudge: () -> Unit, modifier: Modifier = Modifie
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(30.dp)
-            .background(Color.White.alpha(ApogeeAlpha.CONTROL_FILL), CircleShape)
-            .pointerInput(Unit) {
+            .seeThrough(CircleShape, backing = SeeThrough.LARGE)
+            .pointerInput(hidden) {
                 detectTapGestures(
                     onPress = {
                         nudge()
@@ -135,6 +143,6 @@ fun NudgeButton(label: String, onNudge: () -> Unit, modifier: Modifier = Modifie
                 )
             },
     ) {
-        Text(label, color = Color.White.alpha(ApogeeAlpha.SECONDARY), style = MaterialTheme.typography.titleMedium)
+        OutlinedText(label, color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
 }

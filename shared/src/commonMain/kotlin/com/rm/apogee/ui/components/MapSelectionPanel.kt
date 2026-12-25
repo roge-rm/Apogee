@@ -44,7 +44,8 @@ fun MapSelectionPanel(selection: MapSelection, actions: BurnActions, tool: MapTo
         }
         val pick = selection.selected
         if (pick == null) {
-            Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+            val scroll = rememberScrollState()
+            Column(Modifier.heightIn(max = 220.dp).verticalScrollbar(scroll).verticalScroll(scroll).behindCard()) {
                 for ((k, choice) in selection.choices.withIndex()) TextButton(onClick = { actions.onMapSelect(choice.key) }, modifier = Modifier.fillMaxWidth().picked(k == on)) {
                     Text(choice.name)
                 }

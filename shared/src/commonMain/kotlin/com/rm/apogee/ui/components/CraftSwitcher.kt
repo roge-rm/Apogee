@@ -1,9 +1,7 @@
 package com.rm.apogee.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,12 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +51,6 @@ import com.rm.apogee.ui.theme.alpha
  * Tap for the list of your craft, to fly or remove one. Hold to retire the flown one and go back
  * to the menu.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CraftSwitcher(
     current: () -> Long?,
@@ -74,20 +69,8 @@ fun CraftSwitcher(
     var confirmRemove by remember { mutableStateOf<CraftSummary?>(null) }
 
     Box {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            modifier = Modifier.size(size),
-        ) {
-            Box(
-                Modifier.combinedClickable(
-                    onClick = { onListOpen(true) },
-                    onLongClick = { onRetireAsked(true) },
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.SwapHoriz, contentDescription = "Your craft. Hold to retire this one")
-            }
+        RoundHudButton(onClick = { onListOpen(true) }, onLongClick = { onRetireAsked(true) }, size = size) {
+            OutlinedIcon(Icons.Filled.SwapHoriz, contentDescription = "Your craft. Hold to retire this one")
         }
         if (listOpen) {
             Popup(

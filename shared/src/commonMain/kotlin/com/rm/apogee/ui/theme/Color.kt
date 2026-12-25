@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 
 /** Apogee's palette. Reference these, never copy them. */
 object ApogeeColors {
@@ -84,14 +85,37 @@ object ApogeeAlpha {
     /** Standard scrim: HUD panels. Dark enough to read coloured text over ice and snow. */
     const val SCRIM = 0.76f
 
-    /** The dark under a control that's only a pale wash, so it shows over pale ground. */
-    const val CONTROL_BACKING = 0.68f
-
     /** Heavy scrim: modal content over the scene. */
     const val SCRIM_HEAVY = 0.82f
 }
 
 fun Color.alpha(value: Float): Color = copy(alpha = value)
 
-/** This wash with [backing] of black under it, as one colour. Over black it looks the same as without. */
-fun Color.overDark(backing: Float = ApogeeAlpha.CONTROL_BACKING): Color = compositeOver(Color.Black.alpha(backing))
+/** This wash with [backing] of dark under it, as one colour. */
+fun Color.overDark(backing: Float): Color = compositeOver(Color.Black.alpha(backing))
+
+/** A signal colour nearer white by [much], for small text over the world. Still the same hue. */
+fun Color.pale(much: Float = 0.5f): Color = lerp(this, Color.White, much)
+
+/** How see-through the flight controls are. */
+object SeeThrough {
+    /** The dark behind buttons, switches, chips and numbers. */
+    const val BACKING = 0.4f
+
+    /** Behind the stick and the throttle, big enough to hide more of the view. */
+    const val LARGE = 0.25f
+
+    /** Behind prompts, a line or two to read, and danger. */
+    const val READING = 0.55f
+
+    /** A little white over the dark, so a control shows over black sky. */
+    const val WASH = 0.06f
+
+    /** The colour of a control that's on, over its backing and round its edge. */
+    const val TINT = 0.3f
+    const val LIT_EDGE = 0.9f
+
+    /** The two edges round every control: one shows over dark ground, the other over pale. */
+    const val PALE_EDGE = 0.4f
+    const val DARK_EDGE = 0.4f
+}

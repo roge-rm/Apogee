@@ -24,9 +24,11 @@ import com.rm.apogee.ui.screens.AppScreen
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.experimental.categories.Category
 import java.util.concurrent.ConcurrentHashMap
 
 /** The app's universe on disk: saved in flight, failing to save, and not opening. */
+@Category(RunAlone::class)
 class UniverseSavingTest {
     /** Apart from the test's own, so a frame still being built as a flight's left can't keep it waiting. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

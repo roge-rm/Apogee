@@ -2,7 +2,9 @@ package com.rm.apogee.desktop
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.junit.experimental.categories.Category
 
+@Category(RunAlone::class)
 class UiScaleTest {
     private fun pick(i: UiScaleInputs) = UiScale.pick(i)
 

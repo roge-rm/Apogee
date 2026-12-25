@@ -29,6 +29,7 @@ import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
+import com.rm.apogee.ui.theme.SeeThrough
 import com.rm.apogee.ui.theme.alpha
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -56,12 +57,11 @@ fun DockingPanel(
             }
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(Dimens.CornerTight))
-                    .background(colour.alpha(0.22f))
+                    .seeThrough(RoundedCornerShape(Dimens.CornerTight), colour, SeeThrough.READING)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("DOCK", style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1)
+                OutlinedText("DOCK", style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1)
                 Spacer(Modifier.width(6.dp))
                 val text = buildString {
                     append(distance(readout.distance))
@@ -70,7 +70,7 @@ fun DockingPanel(
                     append("%.1f m/s".format(abs(readout.closing)))
                     if (readout.angle > 0.0) append(" · ${readout.angle.roundToInt()}°")
                 }
-                Text(text, style = TelemetryTextStyle, color = colour, maxLines = 1)
+                OutlinedText(text, style = TelemetryTextStyle, color = colour, maxLines = 1)
             }
         }
         for (joint in joints) UndockChip(joint, onUndock)

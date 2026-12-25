@@ -172,14 +172,11 @@ class TornadoDebrisPictureTest {
                     scene.air.visibility
                 }
                 val camera = Vec3().setTo(foot).addScaledInPlace(east, side * distance).addScaledInPlace(up, above)
-                val lister = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-                    java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-                val merge = scene.javaClass.getDeclaredMethod("merged", List::class.java, List::class.java, Vec3::class.java).also { it.isAccessible = true }
-                val field = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
+                val lists = CloudLists(scene)
                 scene.weather.sample(camera, time, scene.air)
-                val near = lister.invoke(scene, camera, time, 0.0, 30_000.0, false)
-                val far = lister.invoke(scene, camera, time, 21_000.0, 100_000.0, false)
-                field.set(scene, merge.invoke(scene, near, far, camera))
+                val near = lists.list(camera, time, 0.0, 30_000.0)
+                val far = lists.list(camera, time, 21_000.0, 100_000.0)
+                lists.show(lists.merged(near, far, camera))
                 scene.append(Quat.identity(), time, ArrayList(), 0L)
                 val clouds = ArrayList<RenderItem>()
                 scene.append(Quat.identity(), time, clouds, 2_000_000_000L)

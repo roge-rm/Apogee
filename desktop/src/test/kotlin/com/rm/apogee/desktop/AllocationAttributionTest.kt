@@ -13,6 +13,7 @@ import com.rm.apogee.render.QualityTier
 import kotlinx.coroutines.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.experimental.categories.Category
 import java.io.File
 import java.lang.management.ManagementFactory
 
@@ -21,6 +22,7 @@ import java.lang.management.ManagementFactory
  * half-resolution aspect, drawing about 18 frames a second, and writes where its allocations come
  * from to build/fire-perf/alloc. Off unless run with -PallocProfile=<seconds>.
  */
+@Category(RunAlone::class)
 class AllocationAttributionTest {
     @Test fun attributeAllocationsOnThePad() {
         val seconds = System.getProperty("apogee.allocProfile")?.toDoubleOrNull()

@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
 
 class QuickLaunchLoadingTest {
     @Test fun menuRespondsWhileUniverseLoadsAndLaunchWaitsForItsSites() = runBlocking {
-        val host = Host(this)
+        val scope = appScope()
+        val host = Host(scope)
         val app = ApogeeApp(host)
         val mainThread = Thread.currentThread()
         app.navigateTo(AppScreen.QUICK_LAUNCH)
@@ -42,11 +43,13 @@ class QuickLaunchLoadingTest {
         } finally {
             host.world.release.countDown()
             load.cancelAndJoin()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
     @Test fun leavingDuringLoadDiscardsItAndReopeningLoadsTheSelectedUniverse() = runBlocking {
-        val host = Host(this)
+        val scope = appScope()
+        val host = Host(scope)
         val app = ApogeeApp(host)
         app.navigateTo(AppScreen.QUICK_LAUNCH)
         val oldLoad = field(app, "quickLoad") as Job
@@ -70,11 +73,13 @@ class QuickLaunchLoadingTest {
             host.world.release.countDown()
             oldLoad.cancelAndJoin()
             (field(app, "quickLoad") as? Job)?.cancelAndJoin()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
 
     @Test fun playMenuPreparesQuickLaunchAndOpeningItReusesTheReadyList() = runBlocking {
-        val host = Host(this)
+        val scope = appScope()
+        val host = Host(scope)
         val app = ApogeeApp(host)
         app.navigateTo(AppScreen.PLAY)
         val preparation = field(app, "quickLoad") as Job
@@ -98,8 +103,12 @@ class QuickLaunchLoadingTest {
         } finally {
             host.world.release.countDown()
             preparation.cancelAndJoin()
+            scope.coroutineContext.job.cancelAndJoin()
         }
     }
+
+    /** The app's own scope on the test's thread. The music runs in it until it's cancelled. */
+    private fun CoroutineScope.appScope() = CoroutineScope(coroutineContext + SupervisorJob())
 
     private fun field(app: ApogeeApp, name: String): Any? {
         val field = ApogeeApp::class.java.declaredFields.first { it.name == name || it.name == name + "\$delegate" }

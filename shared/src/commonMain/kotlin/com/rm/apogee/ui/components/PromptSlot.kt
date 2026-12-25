@@ -39,6 +39,7 @@ import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
+import com.rm.apogee.ui.theme.SeeThrough
 import com.rm.apogee.ui.theme.alpha
 
 /** What the prompts do. */
@@ -75,8 +76,14 @@ fun PromptSlot(
     modifier: Modifier = Modifier,
     /** The button or key for a tutorial step's control, or null for none to name. */
     controlHint: (com.rm.apogee.game.tutorial.Control) -> String? = { null },
+    /** A nearly square screen, where the burn panel takes the bottom of the map. */
+    square: Boolean = false,
+    /** Beside the chips, where there's little height. */
+    flat: Boolean = false,
 ) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // The list opens from the flight controls, so the burn panel folds to leave them the room.
+    val listUp = square && hud.flightListOpen
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (flat) FLAT_GAP else 6.dp)) {
         hud.tutorial?.let { line ->
             if (line.finished) {
                 Banner(HudState.Banner("TUTORIAL DONE", line.text, good = true, id = 0L))
@@ -89,6 +96,7 @@ fun PromptSlot(
                 TutorialStepLine(
                     if (pad && line.padText != null) line.copy(text = line.padText) else line,
                     hint = (if (pad) line.padPoint ?: line.point else line.point)?.let(controlHint),
+                    flat = flat,
                 )
             }
         }
@@ -103,15 +111,16 @@ fun PromptSlot(
         // Asked to warp, or waiting on the others; on the map too.
         hud.warpVote?.let { WarpVotePrompt(it, hud.clientId, actions.onWarpAnswer) }
         if (hud.aheadBy >= 1.0) {
-            Text("${com.rm.apogee.core.world.WarpWords.span(hud.aheadBy)} ahead of everyone", style = MaterialTheme.typography.labelSmall, color = ApogeeColors.Accent)
+            OutlinedText("${com.rm.apogee.core.world.WarpWords.span(hud.aheadBy)} ahead of everyone", style = MaterialTheme.typography.labelSmall, color = ApogeeColors.Accent)
         }
         if (hud.warpHeldBy.isNotEmpty() && hud.warpRequested > 1.0) {
-            Text("Warp held for ${hud.warpHeldBy}", style = MaterialTheme.typography.labelSmall, color = ApogeeColors.Caution)
+            OutlinedText("Warp held for ${hud.warpHeldBy}", style = MaterialTheme.typography.labelSmall, color = ApogeeColors.Caution)
         }
         BurnPanel(
             hud.burn, hud.landing, hud.mapMode, hud.autopilotNote, burnActions,
-            window = hud.window, align = Alignment.CenterHorizontally, plannable = hud.mapPlannable, selection = hud.mapSelection, tool = hud.mapTool,
+            window = hud.window, align = Alignment.CenterHorizontally, plannable = hud.mapPlannable, dotted = hud.mapDotted, selection = hud.mapSelection, tool = hud.mapTool.takeUnless { listUp && it.open == com.rm.apogee.game.MapTool.Open.BURN },
             burnButton = hud.mapBurnButton.takeIf { hud.padActive }, pickButton = hud.mapPickButton.takeIf { hud.padActive },
+            square = square, unfolded = hud.burnUnfolded && !listUp, onUnfold = { hud.burnUnfolded = it },
             // Ore, water or currents on the map. Taps cycle through them and off.
             under = { if (hud.surveyedHere || hud.currentsHere) SurveyToggle(hud) },
         )
@@ -138,30 +147,32 @@ fun PromptSlot(
     }
 }
 
+/** Between the prompts beside the chips. */
+internal val FLAT_GAP = 4.dp
+
 /** A feat earned (or a launch refused) across the top, briefly. */
 @Composable
 private fun Banner(banner: HudState.Banner) {
     if (banner.quiet) {
-        Text(
+        OutlinedText(
             "${banner.title}: ${banner.detail}",
             style = MaterialTheme.typography.labelMedium,
             color = Color.White.alpha(ApogeeAlpha.BODY),
             maxLines = 2,
-            modifier = Modifier.clip(RoundedCornerShape(Dimens.CornerPanel)).background(Color.Black.alpha(ApogeeAlpha.SCRIM)).padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.seeThrough(RoundedCornerShape(Dimens.CornerPanel), backing = SeeThrough.READING).padding(horizontal = 12.dp, vertical = 5.dp),
         )
         return
     }
     val colour = if (banner.good) ApogeeColors.Prograde else ApogeeColors.Danger
     Column(
         Modifier
-            .clip(RoundedCornerShape(Dimens.CornerPanel))
-            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .seeThrough(RoundedCornerShape(Dimens.CornerPanel), backing = SeeThrough.READING)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(banner.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colour, maxLines = 1)
+        OutlinedText(banner.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colour, maxLines = 1)
         if (banner.detail.isNotEmpty()) {
-            Text(banner.detail, style = TelemetryTextStyle, color = Color.White.alpha(ApogeeAlpha.BODY), maxLines = 2)
+            OutlinedText(banner.detail, style = TelemetryTextStyle, color = Color.White.alpha(ApogeeAlpha.BODY), maxLines = 2)
         }
     }
 }
@@ -179,20 +190,19 @@ private fun WarpVotePrompt(vote: com.rm.apogee.core.world.WarpVote, me: String, 
     val what = if (vote.until.isNaN()) "${vote.rate.toLong()}x" else vote.label.ifBlank { "later" }
     Column(
         Modifier
-            .clip(RoundedCornerShape(Dimens.CornerPanel))
-            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .seeThrough(RoundedCornerShape(Dimens.CornerPanel), backing = SeeThrough.READING)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
+        OutlinedText(
             if (mine) "WAITING ON ${vote.waitingNames.joinToString().uppercase()}"
             else "${vote.fromName.uppercase()} WANTS TO WARP TO ${what.uppercase()}",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             color = Color.White,
         )
-        Text("${vote.secondsLeft.toInt()} s", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
+        OutlinedText("${vote.secondsLeft.toInt()} s", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (mine) Prompt(Icons.Filled.Close, "CANCEL", ApogeeColors.Caution) { onAnswer(vote.id, false) }
             else if (me in vote.waiting) {
@@ -235,14 +245,13 @@ private fun ApproachChip(cue: com.rm.apogee.core.world.Approach.Cue) {
     }
     Row(
         Modifier
-            .clip(RoundedCornerShape(Dimens.CornerPanel))
-            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .seeThrough(RoundedCornerShape(Dimens.CornerPanel), backing = SeeThrough.READING)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(if (cue.sense > 0) "RWY 09" else "RWY 27", style = TelemetryTextStyle, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
-        Text(if (cue.toThreshold > 0) formatDistance(cue.toThreshold) else "OVER", style = TelemetryTextStyle, color = ApogeeColors.Data)
+        OutlinedText(if (cue.sense > 0) "RWY 09" else "RWY 27", style = TelemetryTextStyle, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
+        OutlinedText(if (cue.toThreshold > 0) formatDistance(cue.toThreshold) else "OVER", style = TelemetryTextStyle, color = ApogeeColors.Data)
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             // As seen beside the runway, lowest setting outermost on the left.
             for (setAt in com.rm.apogee.core.world.Approach.LIGHTS) {
@@ -255,10 +264,10 @@ private fun ApproachChip(cue: com.rm.apogee.core.world.Approach.Cue) {
                 )
             }
         }
-        Text(word, style = TelemetryTextStyle, fontWeight = FontWeight.Bold, color = colour)
+        OutlinedText(word, style = TelemetryTextStyle, fontWeight = FontWeight.Bold, color = colour)
         val side = cue.offCentre
         if (kotlin.math.abs(side) >= CENTRED) {
-            Text(
+            OutlinedText(
                 "${kotlin.math.abs(side).toInt()} m ${if (side > 0) "RIGHT" else "LEFT"}",
                 style = TelemetryTextStyle,
                 color = if (kotlin.math.abs(side) > WIDE_OF_CENTRE) ApogeeColors.Caution else ApogeeColors.Data,
@@ -282,15 +291,14 @@ private fun SurveyToggle(hud: HudState) {
     val shown = if (hud.mapResource in layers) hud.mapResource else "OFF"
     Row(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+            .seeThrough(RoundedCornerShape(8.dp), backing = SeeThrough.READING)
             .clickable { hud.mapResource = layers[(layers.indexOf(shown) + 1) % layers.size] }
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("MAP", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
+        OutlinedText("MAP", style = MaterialTheme.typography.labelSmall, color = Color.White.alpha(ApogeeAlpha.SUBTITLE))
         Spacer(Modifier.width(6.dp))
-        Text(
+        OutlinedText(
             shown,
             style = TelemetryTextStyle,
             color = when (shown) {

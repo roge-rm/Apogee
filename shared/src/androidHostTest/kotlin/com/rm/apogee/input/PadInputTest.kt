@@ -229,6 +229,110 @@ class PadInputTest {
         assertEquals(listOf(PadAction.STAGE), target.actions)
     }
 
+    /** The craft has the controller, or with [menu] a card does. */
+    private var menu = false
+    private val owned = PadInput({ if (menu) PadMode.MENU else PadMode.FLIGHT }) { config }
+
+    private fun ownedFrame(layer: PadLayer = PadLayer.FLYING, millis: Long = 100) {
+        now += millis * 1_000_000L
+        owned.tick(now, if (menu) PadMode.MENU else PadMode.FLIGHT, layer, target)
+    }
+
+    private fun hold(button: PadButton, amount: Float) { state[button] = amount; owned.update(state) }
+
+    @Test
+    fun `a button held from flight does nothing on a card till it's let go and pressed again`() {
+        for (button in PadButton.entries) for (framed in listOf(true, false)) {
+            menu = false; ownedFrame()
+            hold(button, 1f)
+            // The card can come up before the next frame.
+            if (framed) ownedFrame()
+            menu = true
+            assertEquals("$button", false, owned.forMenus(button))
+            ownedFrame()
+            // A repeat.
+            owned.update(state)
+            assertEquals("$button", false, owned.forMenus(button))
+            hold(button, 0f)
+            assertEquals("$button let go", false, owned.forMenus(button))
+            hold(button, 1f)
+            assertEquals("$button again", true, owned.forMenus(button))
+            hold(button, 0f)
+        }
+    }
+
+    @Test
+    fun `a button held from a menu does nothing in flight till it's let go and pressed again`() {
+        config = config.copy(holdToStage = false)
+        for (layer in PadLayer.entries) for (button in PadButton.entries) for (framed in listOf(true, false)) {
+            menu = true; ownedFrame(layer)
+            hold(button, 1f)
+            if (framed) ownedFrame(layer)
+            menu = false
+            target.actions.clear(); target.zooms.clear(); target.rolls.clear(); target.level = 0.5f
+            repeat(12) { ownedFrame(layer) }
+            hold(button, 0f)
+            ownedFrame(layer)
+            val name = "$layer $button"
+            assertEquals(name, emptyList<PadAction>(), target.actions)
+            assertTrue(name, target.zooms.isEmpty() && target.rolls.isEmpty() && target.level == 0.5f)
+            hold(button, 1f); repeat(2) { ownedFrame(layer) }
+            hold(button, 0f); ownedFrame(layer)
+            assertTrue("$name again", target.actions.isNotEmpty() || target.zooms.isNotEmpty() || target.rolls.isNotEmpty() || target.level != 0.5f)
+        }
+    }
+
+    @Test
+    fun `a trigger held a little from a menu leaves the throttle alone`() {
+        menu = true; ownedFrame()
+        hold(PadButton.R2, 0.3f); ownedFrame()
+        menu = false; repeat(5) { ownedFrame() }
+        assertEquals(0f, target.throttle, 0f)
+    }
+
+    @Test
+    fun `a stick held from a menu steers as it closes`() {
+        menu = true; ownedFrame()
+        state.leftX = 1f; owned.update(state); ownedFrame()
+        menu = false; ownedFrame()
+        assertEquals(listOf(0f to 1f), target.steers)
+    }
+
+    @Test
+    fun `a pulled controller's buttons are forgotten`() {
+        ownedFrame()
+        hold(PadButton.A, 1f); ownedFrame()
+        menu = true; ownedFrame()
+        owned.clear()
+        assertEquals(false, owned.forMenus(PadButton.A))
+        owned.update(state)
+        assertEquals("pressed on the card", true, owned.forMenus(PadButton.A))
+    }
+
+    @Test
+    fun `the screens get a stick held from flight, and not the D-pad or a button`() {
+        val typed = ArrayList<String>()
+        val menus = MenuPad { key, _ -> typed += key; true }
+        var time = 0.0
+        fun poll() { time += 500.0; owned.update(state); if (menu) menus.update(state, time, owned::forMenus) else menus.idle(state); ownedFrame() }
+        for (button in listOf(PadButton.UP, PadButton.LEFT, PadButton.A, PadButton.B)) {
+            menu = false; poll()
+            state.press(button, true); poll()
+            menu = true
+            repeat(3) { poll() }
+            state.press(button, false); poll()
+            assertEquals("$button", emptyList<String>(), typed)
+            state.press(button, true); poll()
+            assertEquals("$button again", 1, typed.size)
+            state.press(button, false); poll()
+            typed.clear()
+        }
+        menu = false; poll()
+        state.leftY = 1f; poll()
+        menu = true; poll()
+        assertEquals(listOf("Tab"), typed)
+    }
+
     @Test
     fun `A has to be held a moment to stage, and a tap doesn't`() {
         frame()

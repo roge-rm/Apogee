@@ -56,6 +56,8 @@ class GamepadReader {
     fun key(event: KeyEvent): Boolean {
         val button = button(event) ?: return false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return true
+        // A repeat of a press that was never seen here, or let go of since, isn't a new one.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 && !keyDown[button.ordinal]) return true
         keyDown[button.ordinal] = event.action == KeyEvent.ACTION_DOWN
         refresh()
         return true

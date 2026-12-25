@@ -12,6 +12,7 @@ import com.rm.apogee.render.WorldView
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.experimental.categories.Category
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11C.*
 import org.lwjgl.opengl.GL15C
@@ -343,7 +344,7 @@ class OrbitPictureTest {
         }
     }
 
-    @Test fun globeBuildCost() {
+    @Category(RunAlone::class) @Test fun globeBuildCost() {
         for (world in listOf("terra", "luna")) for (rings in listOf(128, 192, 256)) {
             val body = system.body(world)
             var best = Double.MAX_VALUE

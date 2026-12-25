@@ -35,9 +35,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +46,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.rm.apogee.game.CrashAction
 import com.rm.apogee.game.HudFade
 import com.rm.apogee.game.HudState
+import com.rm.apogee.game.tutorial.Control
 import com.rm.apogee.ui.components.ActionRail
 import com.rm.apogee.ui.components.ApogeeButton
 import com.rm.apogee.ui.components.AttitudeStick
@@ -79,9 +78,12 @@ import com.rm.apogee.ui.components.FlightStrip
 import com.rm.apogee.ui.components.HoldButton
 import com.rm.apogee.ui.components.NavBall
 import com.rm.apogee.ui.components.NudgeButton
+import com.rm.apogee.ui.components.OutlinedIcon
+import com.rm.apogee.ui.components.OutlinedText
 import com.rm.apogee.ui.components.PromptActions
 import com.rm.apogee.ui.components.PromptSlot
 import com.rm.apogee.ui.components.RailActions
+import com.rm.apogee.ui.components.RoundHudButton
 import com.rm.apogee.ui.components.RoundStageButton
 import com.rm.apogee.ui.components.StageTab
 import com.rm.apogee.ui.components.StatusActions
@@ -103,15 +105,19 @@ import com.rm.apogee.ui.components.Pointing
 import com.rm.apogee.ui.components.PointingRing
 import com.rm.apogee.ui.components.RAIL_BUTTON
 import com.rm.apogee.ui.components.pointedAt
+import com.rm.apogee.ui.components.seeThrough
 import com.rm.apogee.ui.components.typing
 import com.rm.apogee.ui.components.promptKey
+import com.rm.apogee.ui.components.LocalCardUp
+import com.rm.apogee.ui.components.behindCard
 import com.rm.apogee.ui.components.padFocus
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
+import com.rm.apogee.ui.theme.pale
+import com.rm.apogee.ui.theme.SeeThrough
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.System
 import com.rm.apogee.platform.format
@@ -241,9 +247,16 @@ fun FlightScreen(
 ) {
     // The control the tutorial's step is about, for the controls to find themselves by.
     val pointing = remember { Pointing() }
-    val pointAt = remember(hud) { derivedStateOf { hud.tutorial?.point } }.value
+    val hinted by rememberUpdatedState(controlHint)
+    val pointAt = remember(hud) {
+        derivedStateOf {
+            // A control under the burn planner, with no button or key to work it, is got to by closing the map.
+            hud.tutorial?.point?.let { if (pointing.planning && it.spot in UNDER_PLANNER && hinted(it) == null) Control.MAP else it }
+        }
+    }.value
     SideEffect { pointing.control = pointAt }
-    CompositionLocalProvider(LocalPointing provides pointing) {
+    val card = remember(hud) { derivedStateOf { hud.cardUp } }
+    CompositionLocalProvider(LocalPointing provides pointing, LocalCardUp provides card) {
     // BoxWithConstraints, not the configuration's orientation, so it's right in a resized window
     // and in multi-window too.
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -274,7 +287,7 @@ fun FlightScreen(
         }
 
         if (hud.connectionError != null) {
-            ConnectionProblem(hud.connectionError!!, onExit, if (hud.needsPassword) onJoinWithPassword else null, sentOut = hud.sentOut)
+            ConnectionProblem(hud.connectionError!!, hud.padActive, onExit, if (hud.needsPassword) onJoinWithPassword else null, sentOut = hud.sentOut)
             return@BoxWithConstraints
         }
         // The program, over the flight. In someone else's world it's the only way to see it.
@@ -340,6 +353,8 @@ fun FlightScreen(
         val buttonsWide = (Dimens.HudIconSize + Dimens.HudGroupGap) * topButtons + with(density) { holes.toDp() }
         val stripWide = com.rm.apogee.ui.components.widestStrip()
         val stripUnder = portrait || across < buttonsWide + stripWide
+        // Nearly square: the prompts stay low and the burn panel takes the bottom of the map.
+        val square = !portrait && stripUnder && maxWidth < maxHeight * SQUARE_SHAPE
         // With the strip under them, the buttons and Chat close up to stay in one row, or take two.
         val leftInset = cutout.getLeft(density, direction)
         val (buttonGap, buttonRows) = remember(stripUnder, topButtons, across, cutouts, leftInset, density) {
@@ -394,7 +409,14 @@ fun FlightScreen(
         val alpha = if (flicker > 0.05f && (flicker * STRIKE_FLICKERS).toInt() % 2 == 0) faded * 0.25f else faded
         if (flicker > 0f) Box(Modifier.fillMaxSize().background(Color.White.alpha(0.8f * flicker * flicker)))
 
-        if (hud.mapMode) MapNames(mapLabels, onMapSelect)
+        // The flight's own buttons take no focus while a card is up, so a controller stays on the card.
+        val flightFocus = Modifier.behindCard()
+        val cardUp by card
+        // The lists have windows of their own, over the card. Closed at the start of a frame, as a
+        // window can't go while the screen's being laid out.
+        LaunchedEffect(cardUp) { if (cardUp) androidx.compose.runtime.withFrameNanos { hud.closeFlightLists() } }
+
+        if (hud.mapMode) Box(flightFocus) { MapNames(mapLabels, onMapSelect) }
         // With a controller, where A picks.
         if (hud.mapMode && hud.padActive) {
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -415,7 +437,7 @@ fun FlightScreen(
         // that matters in landscape. A hole in the top edge the buttons step round: the one that
         // would be under it goes past, and the rest follow.
         Column(
-            modifier = Modifier
+            modifier = flightFocus
                 .align(Alignment.TopStart)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -425,27 +447,21 @@ fun FlightScreen(
                 spacing = buttonGap,
                 wrap = buttonRows > 1,
             ) {
-                FilledTonalIconButton(
+                RoundHudButton(
                     // The menu: save points alone in your own world, and always Leave, so one tap
                     // doesn't end a game.
                     onClick = { hud.exitMenuOpen = true },
-                    modifier = Modifier.size(Dimens.HudIconSize),
+                    size = Dimens.HudIconSize,
                 ) {
-                    Icon(Icons.Filled.Close, contentDescription = "Leave")
+                    OutlinedIcon(Icons.Filled.Close, contentDescription = "Leave")
                 }
-                FilledTonalIconButton(
+                RoundHudButton(
                     onClick = onToggleMap,
-                    modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.MAP).size(Dimens.HudIconSize),
-                    colors = if (hud.mapMode) {
-                        IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = ApogeeColors.Accent.alpha(0.35f).overDark(ApogeeAlpha.SCRIM),
-                            contentColor = ApogeeColors.Accent,
-                        )
-                    } else {
-                        IconButtonDefaults.filledTonalIconButtonColors()
-                    },
+                    size = Dimens.HudIconSize,
+                    modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.MAP),
+                    tint = if (hud.mapMode) ApogeeColors.Accent else Color.Unspecified,
                 ) {
-                    Icon(Icons.Filled.Public, contentDescription = "Map view")
+                    OutlinedIcon(Icons.Filled.Public, contentDescription = "Map view")
                 }
                 // Camera mode, with its name shown for a moment.
                 if (!hud.mapMode) CameraButton(hud.cameraMode, onCameraMode, Dimens.HudIconSize)
@@ -480,26 +496,22 @@ fun FlightScreen(
                 }
                 // The career's program: what to spend the insight you just earned on.
                 if (career != null) {
-                    FilledTonalIconButton(
-                        onClick = { hud.programOpen = true },
-                        modifier = Modifier.size(Dimens.HudIconSize),
-                    ) {
-                        Icon(Icons.Filled.AccountTree, contentDescription = "Program")
+                    RoundHudButton(onClick = { hud.programOpen = true }, size = Dimens.HudIconSize) {
+                        OutlinedIcon(Icons.Filled.AccountTree, contentDescription = "Program")
                     }
                 }
                 // Beside the strip instead where there's room for both.
                 if (hud.multiplayer && stripUnder) com.rm.apogee.ui.components.ChatButton(hud, Dimens.HudIconSize)
                 // The name is the first to go on a narrow screen, where it'd meet the flight strip.
                 if (!portrait && nameRoom >= NAME_NARROWEST && hud.telemetry.craftName.isNotEmpty()) {
-                    Text(
+                    OutlinedText(
                         hud.telemetry.craftName,
                         style = MaterialTheme.typography.titleSmall,
-                        color = Color.White.alpha(ApogeeAlpha.SECONDARY),
+                        color = Color.White,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = minOf(160.dp, nameRoom))
-                            .clip(RoundedCornerShape(Dimens.CornerTight))
-                            .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING))
+                            .seeThrough(RoundedCornerShape(Dimens.CornerTight))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -517,7 +529,7 @@ fun FlightScreen(
             }
         }
         if (hud.chatOpen) com.rm.apogee.ui.components.ChatWindow(hud, onSendChat, onKick)
-        if (hud.linkLost) LinkLost(hud.linkGone, hud.hostMaybeGone, onExit)
+        if (hud.linkLost) LinkLost(hud.linkGone, hud.hostMaybeGone, hud.padActive, onExit)
 
         // Gone, so no controls, only what happened to it.
         hud.telemetry.destroyed?.let { report ->
@@ -540,7 +552,7 @@ fun FlightScreen(
         // A few numbers, tapped open for the rest, then the craft's state in chips. Below the
         // buttons where there's no room beside them.
         Column(
-            modifier = Modifier
+            modifier = flightFocus
                 .align(Alignment.TopEnd)
                 // Opened out, it reads over the controls.
                 .zIndex(if (hud.stripOpen) 1f else 0f)
@@ -603,17 +615,35 @@ fun FlightScreen(
         val clearReadouts = stripUnder || tight || chipsReachPrompts
         // Low screens have room for them between the strip and the controls only, so they go level with the chips if there are few.
         val levelWithChips = stripUnder && !portrait && !hud.stripOpen && !chipsReachPrompts
+        // Whether the burn panel is open along the bottom. Derived, as the burn's numbers change all the time.
+        val planning by remember(hud, square) {
+            derivedStateOf {
+                square && hud.mapMode && hud.burn != null && hud.mapSelection.selected == null && hud.mapSelection.choices.isEmpty() && !hud.flightListOpen &&
+                    (hud.burnUnfolded || hud.mapTool.open == com.rm.apogee.game.MapTool.Open.BURN)
+            }
+        }
+        SideEffect { pointing.planning = planning }
+        // Nearly square, a burn or a landing goes beside the chips where it fits, as under them it's over the craft.
+        val besideChips by remember(square, density, chipsEnd) {
+            derivedStateOf {
+                val shows = if (hud.mapMode) hud.burn != null && !planning && hud.mapSelection.selected == null && hud.mapSelection.choices.isEmpty() else hud.burn != null || hud.landing?.soon == true
+                square && !hud.stripOpen && shows && (chipsAt.isEmpty || chipsAt.left - with(density) { 18.dp.toPx() } >= with(density) { BURN_CHIP_WIDE.toPx() } * density.fontScale)
+            }
+        }
+        val levelPrompts = levelWithChips || besideChips
         PromptSlot(
             hud, burnActions, promptActions,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
+            modifier = flightFocus
+                .align(if (besideChips) Alignment.TopEnd else Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .padding(top = if (levelWithChips) with(density) { stripBottom.toDp() } + 6.dp else if (clearReadouts) maxOf(promptTop, belowReadouts) else promptTop, start = 12.dp, end = 12.dp, bottom = 6.dp)
+                .padding(top = if (levelPrompts) with(density) { stripBottom.toDp() } + 6.dp else if (clearReadouts) maxOf(promptTop, belowReadouts) else promptTop, start = 12.dp, end = if (besideChips && !chipsAt.isEmpty) maxWidth - with(density) { (chipsAt.left + cutout.getRight(density, direction)).toDp() } + 6.dp else 12.dp, bottom = 6.dp)
                 .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                 .testTag(HUD_PROMPT)
                 // Read over the switches where they reach that high.
                 .zIndex(1f),
             controlHint = controlHint,
+            square = square,
+            flat = besideChips,
         )
 
         // --- the bottom corners: throttle and switches, stick, navball, stage -
@@ -636,10 +666,29 @@ fun FlightScreen(
         val cornerHeight = maxHeight - with(density) { WindowInsets.navigationBars.getBottom(density).toDp() } - CORNER_BOTTOM - topClear - (if (leftHandMode) moreChips else 0.dp)
         // The switches are across from the chips, so with the strip under the buttons they can go up beside them.
         val railHeight = if (stripUnder && !leftHandMode) cornerHeight + chipHeight + 4.dp else cornerHeight
-        val railTallest = ((railHeight + 6.dp) / (RAIL_BUTTON + 6.dp)).toInt().coerceAtLeast(RAIL_SHORTEST)
+        // Under the prompts beside the chips, closed up a little if that saves a row.
+        var promptsEnd = 0.dp
+        val railRoom = if (besideChips) {
+            val layers = hud.mapMode && (hud.surveyedHere || hud.currentsHere)
+            val prompts = BURN_CHIP_HIGH + BURN_CHIP_WORDS * density.fontScale +
+                (if (hud.tutorial != null) com.rm.apogee.ui.components.FLAT_LINE_ENDS + com.rm.apogee.ui.components.FLAT_LINE_WORDS * density.fontScale + com.rm.apogee.ui.components.FLAT_GAP else 0.dp) +
+                (if (layers) LAYERS_ENDS + LAYERS_WORDS * density.fontScale else 0.dp)
+            promptsEnd = with(density) { stripBottom.toDp() } + 10.dp + prompts
+            minOf(railHeight, maxHeight - with(density) { WindowInsets.navigationBars.getBottom(density).toDp() } - CORNER_BOTTOM - promptsEnd)
+        } else railHeight
+        val railGap = if (besideChips) com.rm.apogee.ui.components.RAIL_CLOSED_GAP else com.rm.apogee.ui.components.RAIL_GAP
+        val railTallest = ((railRoom + railGap) / (RAIL_BUTTON + railGap)).toInt().coerceAtLeast(RAIL_SHORTEST)
         // A prompt reaches over the throttle on the narrowest screens.
         val promptDip = if (stripUnder && !portrait && maxWidth < NARROW_SQUARE) PROMPT_ROOM else 0.dp
-        val throttleHeight = minOf(if (portrait) PORTRAIT_THROTTLE_HEIGHT else THROTTLE_HEIGHT, cornerHeight - THROTTLE_ENDS - 36.dp * bigText - promptDip).coerceAtLeast(THROTTLE_SHORTEST)
+        // Beside the chips, one reaches the throttle when the chips are wide, or on the left when there are none.
+        val underPrompts = if (besideChips) {
+            val promptRight = if (chipsAt.isEmpty) maxWidth - 12.dp else with(density) { chipsAt.left.toDp() } - 6.dp
+            val spare = promptRight - 12.dp - BURN_CHIP_WIDEST * density.fontScale
+            // A step's line is wider and the chip goes under the middle of it.
+            val promptLeft = 12.dp + if (hud.tutorial != null) spare / 2 else spare
+            if (if (leftHandMode) promptRight > maxWidth - THROTTLE_REACH else promptLeft < THROTTLE_REACH) railRoom else cornerHeight
+        } else cornerHeight
+        val throttleHeight = minOf(if (portrait) PORTRAIT_THROTTLE_HEIGHT else THROTTLE_HEIGHT, minOf(cornerHeight, underPrompts) - THROTTLE_ENDS - 36.dp * bigText - promptDip).coerceAtLeast(THROTTLE_SHORTEST)
         val railPerColumn = when {
             portrait -> PORTRAIT_RAIL_PER_COLUMN
             // As tall as fits under the top row, to leave the width for the middle.
@@ -649,7 +698,7 @@ fun FlightScreen(
         val throttleGroup: @Composable () -> Unit = {
             Row(Modifier.onGloballyPositioned { switchesAt = it.boundsInRoot() }, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val rail: @Composable () -> Unit = {
-                    ActionRail(hud, railActions, perColumn = railPerColumn, columns = if (portrait) 2 else 3, tallest = railTallest, modifier = Modifier.testTag(HUD_RAIL))
+                    ActionRail(hud, railActions, perColumn = railPerColumn, columns = if (portrait) 2 else 3, tallest = railTallest, room = if (besideChips) railRoom else Dp.Infinity, modifier = Modifier.testTag(HUD_RAIL))
                 }
                 if (leftHandMode) rail()
                 ThrottleControl(hud, onThrottleChange, throttleHeight)
@@ -689,29 +738,30 @@ fun FlightScreen(
             )
         }
         BottomControls(
+            hidden = planning,
             left = if (leftHandMode) attitude else throttleGroup,
             right = if (leftHandMode) throttleGroup else attitude,
             navball = navball,
             // Someone on EVA has nothing to stage.
-            stageTab = { if (!hud.isSuit) StageTab(hud.stages, hud.stagesExpanded, { hud.stagesExpanded = !hud.stagesExpanded }) },
+            stageTab = { if (!hud.isSuit) StageTab(hud.stages, hud.stagesExpanded && !planning && !(square && hud.flightListOpen), { hud.stagesExpanded = !hud.stagesExpanded }) },
             stage = {
                 if (!hud.isSuit) RoundStageButton(hud.telemetry.stage, onStage, current = hud.stages.firstOrNull { it.current }, hold = hud.stageHold)
             },
             stacked = portrait,
             side = if (portrait) 12.dp else 16.dp,
             bottom = CORNER_BOTTOM,
-            top = topClear,
-            tabTop = topClear - chipHeight,
+            top = maxOf(topClear, promptsEnd),
+            tabTop = maxOf(topClear - chipHeight, promptsEnd),
             middleBottom = if (portrait) 12.dp else 10.dp,
             alpha = alpha,
-            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars),
+            modifier = flightFocus.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars),
             chips = {
                 val at = chipsAt
                 if (at.isEmpty) IntRect.Zero
                 else IntRect(at.left.toInt(), at.top.toInt(), at.right.toInt(), at.bottom.toInt() + chipsClear).translate(-navLeft, 0)
             },
         )
-        if (!hud.panelOpen) PointingRing(pointing)
+        if (!hud.panelOpen && (!planning || pointing.control?.spot !in UNDER_PLANNER)) PointingRing(pointing)
     }
     }
 }
@@ -739,13 +789,14 @@ private fun ThrottleControl(
     // Out of touch, it doesn't move anything, so it's shown faded.
     Column(
         Modifier.testTag(HUD_THROTTLE).pointedAt(com.rm.apogee.game.tutorial.Control.THROTTLE).alpha(if (hud.power?.outOfTouch != null) OUT_OF_TOUCH_ALPHA else 1f)
-            .background(Color.Black.alpha(ApogeeAlpha.CONTROL_BACKING), RoundedCornerShape(Dimens.CornerPanel)),
+            .seeThrough(RoundedCornerShape(Dimens.CornerPanel), backing = SeeThrough.LARGE),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
+        OutlinedText(
             "${(throttle * 100).roundToInt()}%",
             style = TelemetryTextStyle,
-            color = ApogeeColors.Accent,
+            fontWeight = FontWeight.Bold,
+            color = ApogeeColors.Accent.pale(0.65f),
         )
         Spacer(Modifier.height(4.dp))
         NudgeButton("+", { onThrottleChange((hud.throttle + THROTTLE_STEP).coerceIn(0f, 1f)) })
@@ -759,10 +810,10 @@ private fun ThrottleControl(
         Spacer(Modifier.height(4.dp))
         NudgeButton("−", { onThrottleChange((hud.throttle - THROTTLE_STEP).coerceIn(0f, 1f)) })
         Spacer(Modifier.height(4.dp))
-        Text(
+        OutlinedText(
             "THR",
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.alpha(ApogeeAlpha.SUBTITLE),
+            color = Color.White,
         )
     }
 }
@@ -784,7 +835,7 @@ private fun RewindConfirm(hud: HudState, loading: Boolean, keep: String, rewind:
         title = { Text(if (loading) "Load the save point?" else "Revert to the launch?") },
         text = {
             Text(
-                (if (loading) "Back to ${hud.savePoint}." else "Back to just before this launch.") +
+                (if (loading) "Back to ${hud.savePoint}".removeSuffix(".") + "." else "Back to just before this launch.") +
                     if (hud.career != null) " Feats since then are lost." else "",
             )
         },
@@ -923,11 +974,11 @@ private fun AttitudeCluster(
                 AttitudeStick(onChange = onAttitude, size = stickSize)
                 // Why it does nothing, written across it.
                 if (deaf != null) {
-                    Text(deaf, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ApogeeColors.Danger)
+                    OutlinedText(deaf, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ApogeeColors.Danger)
                 }
             }
         } else if (deaf != null) {
-            Text(deaf, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ApogeeColors.Danger)
+            OutlinedText(deaf, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = ApogeeColors.Danger)
         }
         // What the stick does, right under it.
         Spacer(Modifier.height(8.dp))
@@ -950,8 +1001,7 @@ private fun StickModeChip(
 ) {
     Row(
         Modifier
-            .clip(RoundedCornerShape(Dimens.CornerActionBar))
-            .background(Color.White.alpha(ApogeeAlpha.CONTROL_FILL).overDark()),
+            .seeThrough(RoundedCornerShape(Dimens.CornerActionBar)),
     ) {
         val choices = buildList {
             add("NOSE"); add("SCREEN")
@@ -963,23 +1013,19 @@ private fun StickModeChip(
                 "SCREEN" -> !sliding && byScreen
                 else -> !sliding && !byScreen
             }
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium.let { if (small) it.copy(fontSize = 10.sp, letterSpacing = 0.sp) else it },
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                color = if (chosen) Color(0xFF1A1030) else Color.White.alpha(ApogeeAlpha.SECONDARY),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Dimens.CornerActionBar))
-                    .background(if (chosen) ApogeeColors.Accent.alpha(0.85f) else Color.Transparent)
-                    .clickable {
-                        when (label) {
-                            "SLIDE" -> onStickMode(true)
-                            else -> { onStickMode(false); onSteering(label == "SCREEN") }
-                        }
+            val style = MaterialTheme.typography.labelMedium.let { if (small) it.copy(fontSize = 10.sp, letterSpacing = 0.sp) else it }
+            val modifier = Modifier
+                .clip(RoundedCornerShape(Dimens.CornerActionBar))
+                .background(if (chosen) ApogeeColors.Accent.alpha(0.85f) else Color.Transparent)
+                .clickable {
+                    when (label) {
+                        "SLIDE" -> onStickMode(true)
+                        else -> { onStickMode(false); onSteering(label == "SCREEN") }
                     }
-                    .padding(horizontal = if (small) 5.dp else 12.dp, vertical = 6.dp),
-            )
+                }
+                .padding(horizontal = if (small) 5.dp else 12.dp, vertical = 6.dp)
+            if (chosen) Text(label, modifier, color = Color(0xFF1A1030), style = style, fontWeight = FontWeight.Bold, maxLines = 1)
+            else OutlinedText(label, modifier, color = Color.White, style = style, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
@@ -1002,9 +1048,12 @@ private fun DebugOverlay(hud: HudState, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: ((String) -> Unit)? = null, sentOut: Boolean = false) {
+private fun ConnectionProblem(message: String, padActive: Boolean, onExit: () -> Unit, onPassword: ((String) -> Unit)? = null, sentOut: Boolean = false) {
     var password by remember { mutableStateOf("") }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    val focus = com.rm.apogee.ui.components.rememberCardFocus(padActive)
+    // The first button that can be pressed.
+    val canJoin = onPassword != null && password.isNotEmpty()
+    Box(Modifier.fillMaxSize().then(focus.card), contentAlignment = Alignment.Center) {
         Surface(
             shape = RoundedCornerShape(Dimens.CornerPanel),
             color = Color.Black.alpha(ApogeeAlpha.SCRIM_HEAVY),
@@ -1035,10 +1084,10 @@ private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: (
                         placeholder = { Text("Password", color = Color.White.alpha(ApogeeAlpha.SUBTITLE)) },
                     )
                     Spacer(Modifier.height(12.dp))
-                    ApogeeButton("Join", { onPassword(password) }, enabled = password.isNotEmpty())
+                    ApogeeButton("Join", { onPassword(password) }, if (canJoin) focus.first else Modifier, enabled = canJoin)
                     Spacer(Modifier.height(8.dp))
                 }
-                ApogeeButton("Back", onExit)
+                ApogeeButton("Back", onExit, if (canJoin) Modifier else focus.first)
             }
         }
     }
@@ -1046,8 +1095,9 @@ private fun ConnectionProblem(message: String, onExit: () -> Unit, onPassword: (
 
 /** The link to the game has gone: trying to get back in, or given up, and a way out. */
 @Composable
-private fun LinkLost(gaveUp: Boolean, hostMaybeGone: Boolean, onExit: () -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+private fun LinkLost(gaveUp: Boolean, hostMaybeGone: Boolean, padActive: Boolean, onExit: () -> Unit) {
+    val focus = com.rm.apogee.ui.components.rememberCardFocus(padActive)
+    Box(Modifier.fillMaxSize().then(focus.card), contentAlignment = Alignment.Center) {
         Surface(shape = RoundedCornerShape(Dimens.CornerPanel), color = Color.Black.alpha(ApogeeAlpha.SCRIM_HEAVY)) {
             Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Lost the game", style = MaterialTheme.typography.titleMedium, color = ApogeeColors.Caution)
@@ -1062,7 +1112,7 @@ private fun LinkLost(gaveUp: Boolean, hostMaybeGone: Boolean, onExit: () -> Unit
                     color = Color.White.alpha(ApogeeAlpha.BODY),
                 )
                 Spacer(Modifier.height(16.dp))
-                ApogeeButton("Leave", onExit)
+                ApogeeButton("Leave", onExit, focus.first)
             }
         }
     }
@@ -1162,6 +1212,31 @@ private fun Modifier.cornerInset(leftHand: Boolean, inset: Dp): Modifier =
     padding(start = if (leftHand) inset else 0.dp, end = if (leftHand) 0.dp else inset, bottom = inset * 0.5f)
 private val NAVBALL_SIZE = 112.dp
 
+/** Room for a burn in flight, with its buttons. */
+private val BURN_CHIP_WIDE = 270.dp
+
+/** That chip with its longest numbers. */
+private val BURN_CHIP_WIDEST = 290.dp
+
+/** In from the side of the screen to the throttle's inner edge. */
+private val THROTTLE_REACH = 60.dp
+
+/** That chip's height, and how much of it is words. */
+private val BURN_CHIP_HIGH = 13.dp
+private val BURN_CHIP_WORDS = 34.dp
+
+/** The same for the map's layers under a folded burn, with the gap over them. */
+private val LAYERS_ENDS = 18.dp
+private val LAYERS_WORDS = 16.dp
+
+/** The controls the map's burn planner takes the place of on a nearly square screen. */
+private val UNDER_PLANNER = setOf(
+    Control.THROTTLE, Control.STAGE, Control.SAS, Control.BRAKES, Control.RCS, Control.GEAR,
+)
+
+/** Up to this many times as wide as it is high, a landscape screen is nearly square. */
+private const val SQUARE_SHAPE = 1.3f
+
 /** Under this wide in landscape, the bottom controls draw in. */
 private val TIGHT_WIDTH = 600.dp
 private val TIGHT_NAVBALL_SIZE = 96.dp
@@ -1195,19 +1270,11 @@ private fun CrashCard(
     }
     val actions = CrashAction.of(hud)
     val rows = actions.chunked(if (wide) actions.size else 2)
-    // With a controller it starts on the first button, after a moment so a press meant for the
-    // craft doesn't land on it.
-    val first = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(hud.padActive) {
-        if (hud.padActive) {
-            kotlinx.coroutines.delay(CRASH_FOCUS_MS)
-            runCatching { first.requestFocus() }
-        }
-    }
+    val focus = com.rm.apogee.ui.components.rememberCardFocus(hud.padActive)
     Surface(
         shape = RoundedCornerShape(Dimens.CornerPanel),
         color = ApogeeColors.Surface.alpha(0.88f),
-        modifier = modifier.padding(horizontal = 12.dp).width(if (rows.size > 1 || actions.size < 3) CRASH_NARROW else CRASH_WIDE),
+        modifier = modifier.then(focus.card).padding(horizontal = 12.dp).width(if (rows.size > 1 || actions.size < 3) CRASH_NARROW else CRASH_WIDE),
     ) {
         Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -1239,7 +1306,7 @@ private fun CrashCard(
                     for (action in row) {
                         CrashButton(
                             action.label,
-                            Modifier.weight(1f).then(if (action == actions.first()) Modifier.focusRequester(first) else Modifier),
+                            Modifier.weight(1f).then(if (action == actions.first()) focus.first else Modifier),
                         ) {
                             when (action) {
                                 CrashAction.REVERT, CrashAction.LOAD -> confirm = action
@@ -1276,9 +1343,6 @@ private fun CrashButton(label: String, modifier: Modifier, onClick: () -> Unit) 
 private val CRASH_ONE_ROW = 640.dp
 private val CRASH_WIDE = 600.dp
 private val CRASH_NARROW = 440.dp
-
-/** How long the crash card is up before a controller's on it, in ms. */
-private const val CRASH_FOCUS_MS = 700L
 
 /** The worlds' names next to their marks on the map, placed afresh ten times a second. */
 @Composable
@@ -1508,11 +1572,11 @@ private fun FocusButton(focus: String, onNext: () -> Unit, size: androidx.compos
     }
     LaunchedEffect(focus) { if (shownFor != null) shownFor = focus }
     Box(Modifier.size(size)) {
-        FilledTonalIconButton(onClick = { onNext(); tapped++ }, modifier = Modifier.size(size)) {
-            Icon(androidx.compose.material.icons.Icons.Filled.CenterFocusStrong, contentDescription = "Look at the next")
+        RoundHudButton(onClick = { onNext(); tapped++ }, size = size) {
+            OutlinedIcon(androidx.compose.material.icons.Icons.Filled.CenterFocusStrong, contentDescription = "Look at the next")
         }
         shownFor?.let { shown ->
-            Text(
+            OutlinedText(
                 shown,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -1522,8 +1586,7 @@ private fun FocusButton(focus: String, onNext: () -> Unit, size: androidx.compos
                     .align(Alignment.BottomCenter)
                     .wrapContentSize(unbounded = true)
                     .offset(y = 26.dp)
-                    .clip(RoundedCornerShape(Dimens.CornerSmall))
-                    .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+                    .seeThrough(RoundedCornerShape(Dimens.CornerSmall), backing = SeeThrough.READING)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
@@ -1543,11 +1606,11 @@ private fun CameraButton(mode: com.rm.apogee.game.CameraMode, onNext: () -> Unit
     }
     // The button's own size whatever the name, so its neighbours stay put.
     Box(Modifier.size(size)) {
-        FilledTonalIconButton(onClick = onNext, modifier = Modifier.size(size)) {
-            Icon(Icons.Filled.Videocam, contentDescription = "Camera: ${mode.label}")
+        RoundHudButton(onClick = onNext, size = size) {
+            OutlinedIcon(Icons.Filled.Videocam, contentDescription = "Camera: ${mode.label}")
         }
         shownFor?.let { shown ->
-            Text(
+            OutlinedText(
                 shown.label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -1557,8 +1620,7 @@ private fun CameraButton(mode: com.rm.apogee.game.CameraMode, onNext: () -> Unit
                     .align(Alignment.BottomCenter)
                     .wrapContentSize(unbounded = true)
                     .offset(y = 26.dp)
-                    .clip(RoundedCornerShape(Dimens.CornerSmall))
-                    .background(Color.Black.alpha(ApogeeAlpha.SCRIM))
+                    .seeThrough(RoundedCornerShape(Dimens.CornerSmall), backing = SeeThrough.READING)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }

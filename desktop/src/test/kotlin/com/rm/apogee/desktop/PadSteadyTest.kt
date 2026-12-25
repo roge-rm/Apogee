@@ -14,12 +14,14 @@ import com.rm.apogee.render.RenderFrame
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.experimental.categories.Category
 
 /**
  * The Starter I sitting on the Cape pad in a wild storm: it's drawn in the same place on the ground
  * every frame. A snapshot landing mid-frame used to pair the craft's old state with the new
  * snapshot's time, and the pad slid a few metres under it and eased back.
  */
+@Category(RunAlone::class)
 class PadSteadyTest {
     @Test fun rocketOnThePadStaysPutInAStorm() {
         TestGl.current()

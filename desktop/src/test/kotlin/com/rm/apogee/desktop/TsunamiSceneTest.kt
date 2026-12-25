@@ -261,6 +261,14 @@ class TsunamiSceneTest(
             }
         }
 
+        /** Has the renderer draw with [with] as its [kind] program, and gives back the one it had. */
+        private fun swapProgram(kind: String, with: Any): Any {
+            val programs = GlRenderer::class.java.getDeclaredField("programs").also { it.isAccessible = true }.get(renderer)
+            val made = programs.javaClass.getDeclaredField("made").also { it.isAccessible = true }.get(programs) as Array<Any?>
+            val at = (Class.forName("com.rm.apogee.render.ProgramKind").enumConstants.single { (it as Enum<*>).name == kind } as Enum<*>).ordinal
+            return checkNotNull(made[at]) { "$kind wasn't drawn with" }.also { made[at] = with }
+        }
+
         /**
          * Draws the ground and sea round body-fixed [camera] at [time], looking along [rotation],
          * with [items] too, once everything near is built. Writes [name] if given. Without
@@ -363,11 +371,9 @@ class TsunamiSceneTest(
                         Shaders::class.java.getDeclaredField(match.groupValues[1]).also { it.isAccessible = true }.get(Shaders) as String
                     }
                 }
-                val program = GlRenderer::class.java.getDeclaredField("seaBakedProgram").also { it.isAccessible = true }
-                val candidate = program.get(renderer)
                 val reference = ShaderProgram(original("baked.vert.glsl"), original("baked.frag.glsl"), "sea-baked-reference")
+                val candidate = swapProgram("SEA_BAKED", reference)
                 try {
-                    program.set(renderer, reference)
                     renderer.onDrawFrame()
                     val pixels = BufferUtils.createByteBuffer(width * height * 4)
                     glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
@@ -377,16 +383,14 @@ class TsunamiSceneTest(
                     }
                     println("baked reference $name$tag: $changed pixels over 1 level; field ${drawField?.period}/${drawField?.period2}; tier $tier")
                     assertEquals("baked sea matches original shader", 0, changed)
-                } finally { program.set(renderer, candidate); reference.release() }
+                } finally { swapProgram("SEA_BAKED", candidate); reference.release() }
             }
             if (compareEnvelope) {
-                val program = GlRenderer::class.java.getDeclaredField("seaProgram").also { it.isAccessible = true }
-                val candidate = program.get(renderer)
                 val exactSource = Shaders.SEA_FRAGMENT.replace("#define SEA_VERTEX_ENVELOPE", "")
                 fun readSea(fragment: String): java.awt.image.BufferedImage {
                     val shader = ShaderProgram(Shaders.SEA_VERTEX, fragment, "sea-envelope-reference")
+                    val candidate = swapProgram("SEA", shader)
                     try {
-                        program.set(renderer, shader)
                         renderer.onDrawFrame()
                         val pixels = BufferUtils.createByteBuffer(width * height * 4)
                         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
@@ -396,7 +400,7 @@ class TsunamiSceneTest(
                             shot.setRGB(x, y, ((pixels.get(i).toInt() and 255) shl 16) or ((pixels.get(i + 1).toInt() and 255) shl 8) or (pixels.get(i + 2).toInt() and 255))
                         }
                         return shot
-                    } finally { program.set(renderer, candidate); shader.release() }
+                    } finally { swapProgram("SEA", candidate); shader.release() }
                 }
                 val exact = readSea(exactSource)
                 val noFoam = readSea(exactSource.replace("tsunami = tsunamiFoam(", "tsunami = 0.0 * tsunamiFoam("))

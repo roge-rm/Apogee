@@ -72,18 +72,11 @@ class HurricaneCloudTest {
         best!!.first to best!!.second
     }
 
-    private class Lister(val scene: CloudScene) {
-        val list = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-            java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-        val merge = scene.javaClass.getDeclaredMethod("merged", List::class.java, List::class.java, Vec3::class.java).also { it.isAccessible = true }
-        val field = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
-        fun list(camera: Vec3, time: Double, inner: Double, reach: Double) = list.invoke(scene, camera, time, inner, reach, false) as List<*>
-        /** The sky as the scene would publish it, from near and far listings as LOW makes them. */
-        fun sky(camera: Vec3, time: Double): List<*> {
-            val near = list(camera, time, 0.0, 20_000.0)
-            val far = list(camera, time, 14_000.0, 25_000.0)
-            return (merge.invoke(scene, near, far, camera) as List<*>).also { field.set(scene, it) }
-        }
+    /** The sky as the scene would publish it, from near and far listings as LOW makes them. */
+    private fun CloudLists.sky(camera: Vec3, time: Double): List<*> {
+        val near = list(camera, time, 0.0, 20_000.0)
+        val far = list(camera, time, 14_000.0, 25_000.0)
+        return merged(near, far, camera).also(::show)
     }
 
     private fun value(lobe: Any, name: String) = lobe.javaClass.getDeclaredField(name).also { it.isAccessible = true }.get(lobe)
@@ -101,7 +94,7 @@ class HurricaneCloudTest {
         val (time, h) = strong
         val key = shapeKey(h)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val lister = Lister(CloudScene(terra, config, QualityTier.LOW, scope))
+        val lister = CloudLists(CloudScene(terra, config, QualityTier.LOW, scope))
         try {
             val rm = h.maxWindRadius
             val places = listOf("eye" to 0.0, "eyewall" to 1.15 * rm, "bands" to 4.0 * rm, "edge" to 0.8 * h.outerRadius)
@@ -128,11 +121,11 @@ class HurricaneCloudTest {
         val key = shapeKey(h)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val scene = CloudScene(terra, config, QualityTier.LOW, scope)
-        val lister = Lister(scene)
+        val lister = CloudLists(scene)
         try {
             val start = h.pointAt(3.0 * h.maxWindRadius, 1.0, 0.0, terra.radius, Vec3())
             val east = Vec3().setTo(h.east)
-            val medium = Lister(CloudScene(terra, config, QualityTier.MEDIUM, scope))
+            val medium = CloudLists(CloudScene(terra, config, QualityTier.MEDIUM, scope))
             val near = medium.list(Vec3().setTo(start).mulInPlace(terra.radius + 500.0), time, 0.0, 20_000.0).filterNotNull().associateBy { value(it, "key") as Long }
             val far = medium.list(Vec3().setTo(start).mulInPlace(terra.radius + 500.0), time, 14_000.0, 45_000.0).filterNotNull().associateBy { value(it, "key") as Long }
             val shared = near.keys.intersect(far.keys).filter { ofShape(it, key) }
@@ -278,7 +271,7 @@ class HurricaneCloudTest {
             val close = Vec3().setTo(up).mulInPlace(radius + 250_000.0).addScaledInPlace(h.north, -200_000.0)
             shoot("orbit-close", close, look(close, Vec3().setTo(up).mulInPlace(radius), h.north), emptyList(), 1f, null)
             val scene = CloudScene(terra, config, QualityTier.MEDIUM, scope)
-            val lister = Lister(scene)
+            val lister = CloudLists(scene)
 
             /**
              * From [above] metres over [ground] (unit) at [time], level toward [toward] and tilted
@@ -291,7 +284,7 @@ class HurricaneCloudTest {
                 scene.weather.sample(camera, time, scene.air)
                 val near = lister.list(camera, time, 0.0, 30_000.0)
                 val far = lister.list(camera, time, 21_000.0, 100_000.0)
-                lister.field.set(scene, lister.merge.invoke(scene, near, far, camera))
+                lister.show(lister.merged(near, far, camera))
                 // New clouds fade in over half a second, so draw once and again a second later.
                 scene.append(Quat.identity(), time, ArrayList(), 0L)
                 val items = ArrayList<RenderItem>()

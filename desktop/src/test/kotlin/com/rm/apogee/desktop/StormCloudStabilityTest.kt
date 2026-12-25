@@ -26,13 +26,11 @@ class StormCloudStabilityTest {
         val camera = centre.copy().addScaledInPlace(east, 17_000.0 + storm.lobes.first().horizontal)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val scene = CloudScene(body, config, QualityTier.MEDIUM, scope)
-        val list = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-            java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-        val field = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
+        val lists = CloudLists(scene)
         fun value(lobe: Any, name: String) = lobe.javaClass.getDeclaredField(name).also { it.isAccessible = true }.get(lobe)
         try {
-            val near = list.invoke(scene, camera, time, 0.0, 20_000.0, false) as List<*>
-            val far = list.invoke(scene, camera, time, 14_000.0, 45_000.0, false) as List<*>
+            val near = lists.list(camera, time, 0.0, 20_000.0)
+            val far = lists.list(camera, time, 14_000.0, 45_000.0)
             val nearByKey = near.filterNotNull().associateBy { value(it, "key") as Long }
             val farByKey = far.filterNotNull().associateBy { value(it, "key") as Long }
             val shared = nearByKey.keys.intersect(farByKey.keys)
@@ -43,7 +41,7 @@ class StormCloudStabilityTest {
                 assertEquals("opacity at near/far handoff", alpha, (value(b, "colour") as FloatArray)[3], 1e-6f)
                 assertTrue("same lobe geometry", (value(a, "centre") as Vec3).distanceTo(value(b, "centre") as Vec3) < .001)
             }
-            field.set(scene, near)
+            lists.show(near)
             val items = ArrayList<RenderItem>()
             scene.append(Quat.identity(), time, items, 0)
             assertEquals("unique visual identities", items.size, items.map { it.key }.toSet().size)
@@ -57,10 +55,7 @@ class StormCloudStabilityTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val scene = CloudScene(body, config, QualityTier.LOW, scope)
         val direction = SolarSystem.surfaceDirection(SolarSystem.PAD_LATITUDE, SolarSystem.PAD_LONGITUDE)
-        val list = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-            java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-        val merge = scene.javaClass.getDeclaredMethod("merged", List::class.java, List::class.java, Vec3::class.java).also { it.isAccessible = true }
-        val field = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
+        val lists = CloudLists(scene)
         var far: List<*> = emptyList<Any>()
         var previous = emptyMap<Long, RenderItem>()
         var stormFrames = 0
@@ -71,9 +66,9 @@ class StormCloudStabilityTest {
                 val time = 100.0 + seconds
                 val camera = direction.copy().mulInPlace(body.radius + 8000.0 + seconds * 400.0)
                 if (step % 10 == 0) {
-                    if (step % 50 == 0) far = list.invoke(scene, camera, time, 14_000.0, 25_000.0, false) as List<*>
-                    val near = list.invoke(scene, camera, time, 0.0, 20_000.0, false) as List<*>
-                    field.set(scene, merge.invoke(scene, near, far, camera))
+                    if (step % 50 == 0) far = lists.list(camera, time, 14_000.0, 25_000.0)
+                    val near = lists.list(camera, time, 0.0, 20_000.0)
+                    lists.show(lists.merged(near, far, camera))
                     publications++
                 }
                 val frame = ArrayList<RenderItem>()

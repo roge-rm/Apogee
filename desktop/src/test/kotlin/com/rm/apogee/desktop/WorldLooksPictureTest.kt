@@ -15,6 +15,7 @@ import com.rm.apogee.render.WorldView
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.experimental.categories.Category
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11C.*
 import org.lwjgl.opengl.GL15C
@@ -271,7 +272,7 @@ class WorldLooksPictureTest {
     }
 
     /** Milliseconds to build a chunk at each level under the pictures' places, and a globe. */
-    @Test fun buildCost() {
+    @Category(RunAlone::class) @Test fun buildCost() {
         for (world in listOf("terra", "luna", "rubra")) {
             val body = system.body(world)
             val field = body.terrain!!

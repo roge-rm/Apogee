@@ -1,9 +1,7 @@
 package com.rm.apogee.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,7 +50,7 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
+import com.rm.apogee.ui.theme.pale
 import kotlin.math.roundToInt
 import com.rm.apogee.platform.format
 
@@ -62,7 +58,6 @@ import com.rm.apogee.platform.format
  * Stability assist. Tap to toggle. Hold to choose what it holds and a target. The button shows
  * what it's holding.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SasButton(
     enabled: Boolean,
@@ -89,30 +84,20 @@ fun SasButton(
 ) {
     val holdingMarker = enabled && mode != null && mode != SasMode.HOLD
     Box {
-        Surface(
-            shape = CircleShape,
-            color = if (enabled) ApogeeColors.Prograde.alpha(0.3f).overDark(ApogeeAlpha.SCRIM) else Color.White.alpha(ApogeeAlpha.CONTROL_FILL).overDark(),
-            modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.SAS).size(40.dp),
+        RoundHudButton(
+            onClick = onToggle, onLongClick = { onExpand(true) }, size = 40.dp,
+            modifier = Modifier.pointedAt(com.rm.apogee.game.tutorial.Control.SAS),
+            tint = if (enabled) ApogeeColors.Prograde else Color.Unspecified,
         ) {
-            Box(
-                Modifier.combinedClickable(onClick = onToggle, onLongClick = { onExpand(true) }),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (landing) {
-                    Text("LND", style = TelemetryTextStyle, color = ApogeeColors.Prograde, maxLines = 1)
-                } else if (keeping) {
-                    Text("STN", style = TelemetryTextStyle, color = ApogeeColors.Prograde, maxLines = 1)
-                } else if (cruising) {
-                    Text("A+H", style = TelemetryTextStyle, color = ApogeeColors.Prograde, maxLines = 1)
-                } else if (holdingMarker) {
-                    Text(short(mode!!), style = TelemetryTextStyle, color = ApogeeColors.Prograde, maxLines = 1)
-                } else {
-                    Icon(
-                        Icons.Filled.Explore, contentDescription = "Stability assist",
-                        tint = if (enabled) ApogeeColors.Prograde else Color.White.alpha(ApogeeAlpha.SECONDARY),
-                    )
-                }
+            val held = when {
+                landing -> "LND"
+                keeping -> "STN"
+                cruising -> "A+H"
+                holdingMarker -> short(mode!!)
+                else -> null
             }
+            if (held != null) OutlinedText(held, style = TelemetryTextStyle, color = ApogeeColors.Prograde.pale(), maxLines = 1)
+            else OutlinedIcon(Icons.Filled.Explore, contentDescription = "Stability assist")
         }
         if (expanded) {
             Popup(

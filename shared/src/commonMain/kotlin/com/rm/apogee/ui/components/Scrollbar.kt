@@ -35,27 +35,32 @@ fun Modifier.verticalScrollbar(state: ScrollState, width: Dp = 4.dp, inset: Dp =
 }
 
 /**
- * The same for a lazy list. Its length is estimated from the rows in view, which is exact for
- * equal rows, as all of ours are. With [reverse], for a list laid out from the bottom up, the
- * first row is at the bottom.
+ * The same for a lazy list. The rows out of view are taken to be as long as the ones in it, gaps
+ * included. With [reverse], for a list laid out from the bottom up, the first row is at the bottom.
  */
 fun Modifier.verticalScrollbar(state: LazyListState, width: Dp = 4.dp, inset: Dp = 2.dp, reverse: Boolean = false): Modifier = composed {
     val info = state.layoutInfo
     val visible = info.visibleItemsInfo
-    val overflows = visible.isNotEmpty() && (visible.size < info.totalItemsCount ||
-        visible.first().offset < info.viewportStartOffset || visible.last().let { it.offset + it.size } > info.viewportEndOffset)
-    val shown by animateFloatAsState(if (overflows) 1f else 0f, label = "scrollbar")
+    // What's scrolled off each end. Added up from there, as headings make the whole length a guess.
+    var before = 0f
+    var after = 0f
+    if (visible.isNotEmpty()) {
+        val first = visible.first()
+        val last = visible.last()
+        val end = last.offset + last.size
+        val row = (end - first.offset + info.mainAxisItemSpacing).toFloat() / visible.size
+        before = first.index * row + (info.viewportStartOffset + info.beforeContentPadding - first.offset).coerceAtLeast(0)
+        after = (info.totalItemsCount - 1 - last.index) * row + (end + info.afterContentPadding - info.viewportEndOffset).coerceAtLeast(0)
+    }
+    val hidden = before + after
+    val shown by animateFloatAsState(if (hidden > 0f) 1f else 0f, label = "scrollbar")
     drawWithContent {
         drawContent()
-        if (shown <= 0f || !overflows) return@drawWithContent
-        val rowSize = visible.sumOf { it.size }.toFloat() / visible.size
+        if (shown <= 0f || hidden <= 0f) return@drawWithContent
         val viewport = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
-        val content = rowSize * info.totalItemsCount
-        if (content <= viewport) return@drawWithContent
-        val scrolled = state.firstVisibleItemIndex * rowSize + state.firstVisibleItemScrollOffset
         drawBar(
-            viewFraction = viewport / content,
-            position = (scrolled / (content - viewport)).coerceIn(0f, 1f).let { if (reverse) 1f - it else it },
+            viewFraction = viewport / (viewport + hidden),
+            position = (before / hidden).let { if (reverse) 1f - it else it },
             width = width.toPx(), inset = inset.toPx(), alpha = shown,
         )
     }

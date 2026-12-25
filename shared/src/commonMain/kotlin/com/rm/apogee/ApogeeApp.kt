@@ -243,7 +243,7 @@ class ApogeeApp(private val host: AppHost) {
     private var padConfig = com.rm.apogee.input.PadConfig()
 
     /** The controller, fed by the host and run each frame. See [com.rm.apogee.input.PadInput]. */
-    val pad = com.rm.apogee.input.PadInput {
+    val pad = com.rm.apogee.input.PadInput({ padMode() }) {
         val text = settings.padBindings
         if (text != padConfigText) {
             padConfigText = text
@@ -259,12 +259,12 @@ class ApogeeApp(private val host: AppHost) {
 
     /**
      * Where the controller goes: the craft, the Vehicle Assembly's camera, or the menus. A panel
-     * open over the flight, or the crash card, counts as menus, so the D-pad and A work it.
+     * open over the flight, the chat, or a card like the crash card counts as menus, so the D-pad
+     * and A work it.
      */
     fun padMode(): com.rm.apogee.input.PadMode = when {
         appScreen == AppScreen.FLIGHT && !flightSettingsOpen && session != null && !hudState.panelOpen && hudState.surfaceReady &&
-            // A craft that's gone leaves only the crash card to work.
-            hudState.telemetry.destroyed == null ->
+            !hudState.chatOpen && hudState.connectionError == null && !hudState.cardUp ->
             com.rm.apogee.input.PadMode.FLIGHT
         appScreen == AppScreen.BUILDER && builderSession != null -> com.rm.apogee.input.PadMode.BUILDER
         else -> com.rm.apogee.input.PadMode.MENU
@@ -2723,6 +2723,7 @@ class ApogeeApp(private val host: AppHost) {
                     }
                     if (readoutsDue) hudState.landing = current.landingReadout
                     if (hudState.mapPlannable != current.mapPlannable) hudState.mapPlannable = current.mapPlannable
+                    if (hudState.mapDotted != current.mapDotted) hudState.mapDotted = current.mapDotted
                     current.hearSuccess(tutorial = tutorialRun != null)
                     // The career's news, one at a time, each for a few seconds.
                     if (hudState.banner == null) {

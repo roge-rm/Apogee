@@ -26,14 +26,12 @@ class CloudClimbTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val scene = CloudScene(body, config, QualityTier.HIGH, scope)
         // Run the actual worker listing synchronously to inspect each climb position deterministically.
-        val list = scene.javaClass.getDeclaredMethod("list", Vec3::class.java, java.lang.Double.TYPE,
-            java.lang.Double.TYPE, java.lang.Double.TYPE, java.lang.Boolean.TYPE).also { it.isAccessible = true }
-        val current = scene.javaClass.getDeclaredField("lobes").also { it.isAccessible = true }
+        val lists = CloudLists(scene)
         try {
             for (height in listOf(-puff.horizontal * 1.1, -puff.vertical, 0.0, puff.vertical, puff.horizontal * 1.1)) {
                 val camera = centre.copy().addScaledInPlace(up, height)
-                val lobes = list.invoke(scene, camera, time, 0.0, 20_000.0, false)
-                current.set(scene, lobes)
+                val lobes = lists.list(camera, time, 0.0, 20_000.0)
+                lists.show(lobes)
                 val items = ArrayList<RenderItem>()
                 scene.append(Quat.identity(), time, items)
                 assertTrue("same puff remains listed at climb offset $height", items.any { it.position.distanceTo(centre) < 1.0 })

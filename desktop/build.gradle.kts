@@ -54,6 +54,8 @@ dependencies {
     debArm64Runtime(compose.desktop.linux_arm64)
     windowsX64Runtime(compose.desktop.windows_x64)
     testImplementation(libs.junit)
+    testImplementation(libs.junit.platform.launcher)
+    testRuntimeOnly(libs.junit.vintage)
 }
 
 for (runtime in listOf(debAmd64Runtime, debArm64Runtime, windowsX64Runtime)) {
@@ -452,6 +454,34 @@ tasks.register("windowsX64") {
                 "cd $inContainer && zip -qr $portable Apogee",
         )
     }
+}
+
+// Tests run in several processes, each with its own OpenGL context, except the ones that measure
+// time (RunAlone), which :desktop:testAlone does afterwards, one at a time. With --tests it's all
+// one process. TestGuard stops a test that hangs; -PtestLimit=<seconds> changes when.
+val focused = gradle.startParameter.taskRequests.any { "--tests" in it.args }
+val aloneTag = "com.rm.apogee.desktop.RunAlone"
+val testAlone = tasks.register<Test>("testAlone") {
+    group = "verification"
+    description = "Runs the tests that measure time, one at a time. :desktop:test does this too."
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform { includeTags(aloneTag) }
+    mustRunAfter(tasks.test, ":core:jvmTest", ":net:jvmTest", ":server:jvmTest", ":dedicated:test", ":shared:testAndroidHostTest")
+}
+tasks.test {
+    if (focused) useJUnitPlatform() else {
+        useJUnitPlatform { excludeTags(aloneTag) }
+        maxParallelForks = 6
+        finalizedBy(testAlone)
+    }
+}
+tasks.withType<Test>().configureEach {
+    providers.gradleProperty("testLimit").orNull?.let { systemProperty("apogee.testLimit", it) }
+    // Skia's pictures are big blocks outside Java's heap, freed when Java collects. Without these
+    // they pile up, and malloc keeps the space: 24 GB in one process.
+    jvmArgs("-XX:G1PeriodicGCInterval=5000")
+    environment("MALLOC_MMAP_THRESHOLD_", "1048576")
 }
 
 // Allocation attribution (AllocationAttributionTest), off unless asked: -PallocProfile=<seconds>,

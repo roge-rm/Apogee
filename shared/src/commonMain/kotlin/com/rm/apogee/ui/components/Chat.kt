@@ -23,8 +23,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.focusRequester
@@ -51,6 +49,7 @@ import com.rm.apogee.net.ChatLine
 import com.rm.apogee.platform.System
 import com.rm.apogee.ui.theme.ApogeeAlpha
 import com.rm.apogee.ui.theme.ApogeeColors
+import com.rm.apogee.ui.theme.SeeThrough
 import com.rm.apogee.ui.theme.alpha
 
 /** The sender's name colour: their suit stripe, or the accent for one without. */
@@ -65,11 +64,8 @@ private fun Color.lighter(): Color = Color(0.5f + red * 0.5f, 0.5f + green * 0.5
 @Composable
 fun ChatButton(hud: HudState, size: Dp, modifier: Modifier = Modifier) {
     Box(modifier) {
-        FilledTonalIconButton(
-            onClick = { hud.chatOpen = true; hud.chatUnread = 0 },
-            modifier = Modifier.size(size),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat")
+        RoundHudButton(onClick = { hud.chatOpen = true; hud.chatUnread = 0 }, size = size) {
+            OutlinedIcon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chat")
         }
         if (hud.chatUnread > 0) {
             Box(
@@ -105,28 +101,29 @@ fun ChatToasts(hud: HudState, modifier: Modifier = Modifier) {
                 toast.line,
                 Modifier
                     .alpha(fade)
-                    .background(Color.Black.alpha(ApogeeAlpha.SCRIM), RoundedCornerShape(6.dp))
+                    .seeThrough(RoundedCornerShape(6.dp), backing = SeeThrough.READING)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
+                outlined = true,
             )
         }
     }
 }
 
 @Composable
-private fun ChatLineText(line: ChatLine, modifier: Modifier = Modifier) {
+private fun ChatLineText(line: ChatLine, modifier: Modifier = Modifier, /** For over the world. */ outlined: Boolean = false) {
+    val style = MaterialTheme.typography.bodySmall
+    val words = @Composable { text: String, colour: Color, weight: FontWeight?, at: Modifier ->
+        if (outlined) OutlinedText(text, at, style = style, fontWeight = weight, color = colour)
+        else Text(text, at, style = style, fontWeight = weight, color = colour)
+    }
     // From nobody: the game saying what's going on, such as warp.
     if (line.from.isEmpty()) {
-        Text(line.text, modifier = modifier, style = MaterialTheme.typography.bodySmall, color = ApogeeColors.Accent)
+        words(line.text, ApogeeColors.Accent, null, modifier)
         return
     }
     Row(modifier) {
-        Text(
-            "${line.from}: ",
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Bold,
-            color = nameColour(line),
-        )
-        Text(line.text, style = MaterialTheme.typography.bodySmall, color = Color.White.alpha(ApogeeAlpha.BODY))
+        words("${line.from}: ", nameColour(line), FontWeight.Bold, Modifier)
+        words(line.text, Color.White.alpha(ApogeeAlpha.BODY), null, Modifier)
     }
 }
 

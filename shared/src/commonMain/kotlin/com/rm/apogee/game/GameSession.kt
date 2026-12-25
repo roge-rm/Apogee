@@ -1322,7 +1322,10 @@ class GameSession private constructor(
         private set
 
     /** Coming down: when, how fast, and when to start braking, for the HUD. */
-    data class LandingReadout(val impactIn: Double, val impactSpeed: Double, val brakeIn: Double, val auto: Boolean, val canAuto: Boolean = true)
+    data class LandingReadout(val impactIn: Double, val impactSpeed: Double, val brakeIn: Double, val auto: Boolean, val canAuto: Boolean = true) {
+        /** Close enough to show in flight, within ten minutes. */
+        val soon: Boolean get() = impactIn in 0.0..600.0
+    }
 
     /** A planet targeted from another: when to leave, and what it costs. Angles are in degrees. */
     data class WindowReadout(
@@ -1916,6 +1919,7 @@ class GameSession private constructor(
             mapPlannable = free
             val drawn = if (plan != null && free) planLines(plan, attractor.id) else emptyList()
             val course = if (!free) courseLine(attractor, focusState, renderTime) else null
+            mapDotted = course?.second?.isNotEmpty() == true
             val fall = if (plan == null && free) fallLine(attractor, orbit, renderTime) else null
             val craft = focusState.position
             if (mapFramedFor != focusId) {
@@ -2945,6 +2949,10 @@ class GameSession private constructor(
     @Volatile var mapPlannable = true
         private set
 
+    /** Whether the map's course over the ground has dots along it. A craft that's stopped has no course. */
+    @Volatile var mapDotted = false
+        private set
+
     /** On (or under) a sea, near enough its surface. Ground below the datum isn't sea. */
     private fun afloat(attractor: CelestialBody, position: Vec3): Boolean =
         attractor.ocean != null && attractor.altitudeOf(position) < AFLOAT
@@ -3120,12 +3128,7 @@ class GameSession private constructor(
             return d.mulInPlace(if (flying) maxOf(position.length, ground) else ground)
         }
         val points = (0..COURSE_STEPS).map { at(length * it / COURSE_STEPS) }
-        val ticks = ArrayList<Vec3>()
-        // A mark a minute, or every few when they'd crowd together.
-        val every = 60.0 * maxOf(1.0, kotlin.math.ceil(length / COURSE_TICKS_MOST / (speed * 60.0)))
-        var minute = every
-        while (speed * minute <= length) { ticks.add(at(speed * minute)); minute += every }
-        return RenderLine(points, COURSE_COLOR) to ticks
+        return RenderLine(points, COURSE_COLOR) to courseMarks(speed, length).map { at(it) }
     }
 
     /**
@@ -6376,6 +6379,13 @@ class GameSession private constructor(
         private const val COURSE_MOST = 1.0
         private const val COURSE_STEPS = 64
         private const val COURSE_TICKS_MOST = 10.0
+
+        /** How far along a course [length] metres long its marks go at [speed] m/s: one a minute, or every few when they'd crowd together. */
+        internal fun courseMarks(speed: Double, length: Double): List<Double> {
+            // A hair under, so ten minutes less a rounding error still counts as ten.
+            val every = 60.0 * maxOf(1.0, kotlin.math.ceil(length / (speed * 60.0) / COURSE_TICKS_MOST - 1e-9))
+            return generateSequence(every) { it + every }.map { speed * it }.takeWhile { it <= length }.toList()
+        }
 
         /** Slower than this over the ground, in m/s, there's no course to draw. */
         private const val COURSE_SLOWEST = 0.5

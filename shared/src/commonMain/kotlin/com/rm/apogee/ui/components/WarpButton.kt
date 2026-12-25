@@ -1,9 +1,7 @@
 package com.rm.apogee.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,13 +36,12 @@ import com.rm.apogee.ui.theme.ApogeeColors
 import com.rm.apogee.ui.theme.Dimens
 import com.rm.apogee.ui.theme.TelemetryTextStyle
 import com.rm.apogee.ui.theme.alpha
-import com.rm.apogee.ui.theme.overDark
+import com.rm.apogee.ui.theme.pale
 
 /**
  * Time. Tap to pause or resume, hold for warp rates. While warped, a tap returns to real time. It
  * shows the rate the world is really running at, which can be held below what you asked for.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WarpButton(
     warp: Double,
@@ -63,37 +58,26 @@ fun WarpButton(
     val paused = warp <= 0.0
     val warped = requested > 1.0
     Box {
-        Surface(
-            shape = CircleShape,
-            color = when {
-                paused -> ApogeeColors.Caution.alpha(0.35f).overDark(ApogeeAlpha.SCRIM)
-                warped -> ApogeeColors.Accent.alpha(0.35f).overDark(ApogeeAlpha.SCRIM)
-                else -> MaterialTheme.colorScheme.secondaryContainer
-            },
-            modifier = Modifier.size(size),
+        RoundHudButton(
+            onClick = { if (paused || warped) onWarp(1.0) else if (canPause) onWarp(0.0) else onExpand(true) },
+            onLongClick = { onExpand(true) },
+            size = size,
+            tint = if (paused) ApogeeColors.Caution else if (warped) ApogeeColors.Accent else Color.Unspecified,
         ) {
-            Box(
-                Modifier.combinedClickable(
-                    onClick = { if (paused || warped) onWarp(1.0) else if (canPause) onWarp(0.0) else onExpand(true) },
-                    onLongClick = { onExpand(true) },
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    paused -> Icon(Icons.Filled.Pause, contentDescription = "Paused. Tap to carry on", tint = ApogeeColors.Caution)
-                    warped -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.FastForward, contentDescription = "Time warp. Tap for real time", tint = ApogeeColors.Accent, modifier = Modifier.size(18.dp))
-                        // Amber with the real rate when it falls short.
-                        val short = !actual.isNaN() && actual < warp * 0.9
-                        Text(
-                            if (short) rate(actual) else rate(warp),
-                            style = TelemetryTextStyle,
-                            color = if (short) ApogeeColors.Caution else ApogeeColors.Accent,
-                            maxLines = 1,
-                        )
-                    }
-                    else -> Icon(Icons.Filled.PlayArrow, contentDescription = "Real time. Tap to pause, hold to warp")
+            when {
+                paused -> OutlinedIcon(Icons.Filled.Pause, contentDescription = "Paused. Tap to carry on", tint = ApogeeColors.Caution)
+                warped -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    OutlinedIcon(Icons.Filled.FastForward, contentDescription = "Time warp. Tap for real time", tint = ApogeeColors.Accent, modifier = Modifier.size(18.dp))
+                    // Amber with the real rate when it falls short.
+                    val short = !actual.isNaN() && actual < warp * 0.9
+                    OutlinedText(
+                        if (short) rate(actual) else rate(warp),
+                        style = TelemetryTextStyle,
+                        color = (if (short) ApogeeColors.Caution else ApogeeColors.Accent).pale(),
+                        maxLines = 1,
+                    )
                 }
+                else -> OutlinedIcon(Icons.Filled.PlayArrow, contentDescription = "Real time. Tap to pause, hold to warp")
             }
         }
         if (expanded) {

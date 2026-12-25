@@ -32,6 +32,8 @@ import com.rm.apogee.ui.theme.alpha
 class Pointing {
     var control: Control? by mutableStateOf(null)
     var bounds: Rect? by mutableStateOf(null)
+    /** The map's burn planner has the bottom of the screen, so the flight controls there can't be pointed at. */
+    var planning: Boolean by mutableStateOf(false)
 }
 
 /** The screen's [Pointing], for its controls to say where they are. */

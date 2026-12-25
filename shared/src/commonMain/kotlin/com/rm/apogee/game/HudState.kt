@@ -84,6 +84,8 @@ class HudState {
     var connectionError: String? by mutableStateOf(null)
 
     var mapSelection by mutableStateOf(MapSelection())
+    /** Whether the map's burn panel is open, or folded to its first line. */
+    var burnUnfolded: Boolean by mutableStateOf(true)
 
     /**
      * Whether there's ground under the craft yet. Separate from [connecting]: one waits on the
@@ -136,6 +138,9 @@ class HudState {
      * On the map, whether the path shown can take planned burns, or is a course over the ground.
      */
     var mapPlannable: Boolean by mutableStateOf(true)
+
+    /** Whether that course has dots along it. */
+    var mapDotted: Boolean by mutableStateOf(false)
     var window: com.rm.apogee.game.GameSession.WindowReadout? by mutableStateOf(null)
     var autopilotNote: String by mutableStateOf("")
 
@@ -464,6 +469,12 @@ class HudState {
         get() = exitMenuOpen || tourOpen || programOpen || logbookOpen || craftListOpen || sasPickerOpen || warpPickerOpen || statusOpen != null ||
             lightPickerOpen || retireAsked
 
+    /** Whether the crash card or the lost game card is up, leaving nothing else for a controller to work. */
+    val cardUp: Boolean get() = telemetry.destroyed != null || linkLost
+
+    /** Whether a list that opens from the flight controls is up. */
+    val flightListOpen: Boolean get() = sasPickerOpen || lightPickerOpen
+
     /**
      * Whether the player is just looking at their own craft, with nothing open, being shown or gone
      * wrong, so a page may open.
@@ -488,6 +499,14 @@ class HudState {
             else -> return false
         }
         return true
+    }
+
+    /** Closes the lists opened from the flight's own controls. */
+    fun closeFlightLists() {
+        statusOpen = null
+        sasPickerOpen = false
+        warpPickerOpen = false
+        lightPickerOpen = false
     }
 
     /** Clears passing state when leaving the world, so a new flight starts clean. */
@@ -558,6 +577,8 @@ class HudState {
         stages = emptyList()
         stagesExpanded = false
         sasPickerOpen = false
+        chatOpen = false
+        craftListOpen = false
         mapTool.leave()
         warp = 1.0
         warpRequested = 1.0
